@@ -1,13 +1,17 @@
 
 
-from typing import Any
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any
 
 import torch
 from torch import Tensor
 
-from positronixlab.pipeline import PipelineConfig
 from positronixlab.spacemath.common import staticmethod_compile
 from positronixlab.spacemath.spacemath import ActivationType, SpaceMath
+
+if TYPE_CHECKING:
+    from positronixlab.pipeline import PipelineConfig
 
 
 class ModularSpace:

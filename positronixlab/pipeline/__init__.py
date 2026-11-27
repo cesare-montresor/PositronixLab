@@ -3,7 +3,7 @@ from positronixlab.pipeline.config import BaseConfig
 _LAZY_EXPORTS = {
     "Pipeline": ("positronixlab.pipeline.pipeline", "Pipeline"),
     "PipelineConfig": ("positronixlab.pipeline.pipeline_config", "PipelineConfig"),
-    "PipelineOptions": ("positronixlab.pipeline.pipeline_config", "PipelineOptions"),
+    "PipelineOptions": ("positronixlab.pipeline.pipeline_options", "PipelineOptions"),
     "PipelineConfigV1": ("positronixlab.pipeline.pipeline_config_v1", "PipelineConfigV1"),
     "PipelineConfigV2": ("positronixlab.pipeline.pipeline_config_v2", "PipelineConfigV2"),
 }

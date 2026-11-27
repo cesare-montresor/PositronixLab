@@ -1,15 +1,20 @@
 
+from __future__ import annotations
+
 import math
 import os
 import time
 from collections import OrderedDict
+from typing import TYPE_CHECKING
 
 import torch
 import torch.nn as nn
 from torchsummary import summary
 
 from positronixlab.metamodel.metacriterion import MetaCriterion
-from positronixlab.pipeline import PipelineConfig
+
+if TYPE_CHECKING:
+    from positronixlab.pipeline import PipelineConfig
 
 
 class BaseModel(nn.Module):

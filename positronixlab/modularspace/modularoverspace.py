@@ -2,12 +2,14 @@
 from __future__ import annotations
 
 from collections import Counter
+from typing import TYPE_CHECKING
 
 import torch
 
-from positronixlab.pipeline import PipelineConfig
-
 from .custertracker import ClusterEvent, ClusterState, ClusterTracker
+
+if TYPE_CHECKING:
+    from positronixlab.pipeline import PipelineConfig
 
 
 class ModularOverSpace:

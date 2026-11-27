@@ -105,16 +105,26 @@ class SubnetworkMask:
             metadata={**self.metadata, "projected_from": "unit"},
         )
 
-    def to_unit_mask(self, min_active_fraction: float = 0.0) -> SubnetworkMask:
+    def to_unit_mask(
+        self,
+        min_active_fraction: float = 0.0,
+        model: nn.Module | None = None,
+    ) -> SubnetworkMask:
         """Project a weight-level mask to 1D unit-level ``(out_units,)``."""
         if self.granularity == "unit":
             return self
+        modules = dict(model.named_modules()) if model is not None else {}
         unit_masks: dict[str, torch.Tensor] = {}
         for layer_name, w_mask in self.masks.items():
             if w_mask.ndim == 1:
                 unit_masks[layer_name] = w_mask.bool()
             else:
-                flat = w_mask.reshape(w_mask.shape[0], -1).float()
+                mod = modules.get(layer_name)
+                if mod is not None and type(mod).__name__ == "Conv1D" and w_mask.ndim == 2:
+                    # HuggingFace Conv1D weights have shape (in_features, out_features)
+                    flat = w_mask.T.float()
+                else:
+                    flat = w_mask.reshape(w_mask.shape[0], -1).float()
                 if min_active_fraction <= 0.0:
                     unit_masks[layer_name] = flat.any(dim=1)
                 else:

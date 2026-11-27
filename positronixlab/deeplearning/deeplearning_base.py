@@ -1,12 +1,15 @@
+from __future__ import annotations
+
 import logging
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import torch
 from torch import nn
 from torch.utils.data import DataLoader
 from tqdm import tqdm
 
-from positronixlab.pipeline import PipelineConfig
+if TYPE_CHECKING:
+    from positronixlab.pipeline import PipelineConfig
 
 logger = logging.getLogger(__name__)
 

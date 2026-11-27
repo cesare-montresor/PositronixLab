@@ -7,15 +7,9 @@
 
 ## 1. Open Bugs & Defects
 
-### High Severity
-
-1. **Unbounded retry loop in `Experiment.run()` on persistent trial failures (#2)**
-   - **Location:** `positronixlab/nas/experiment.py:445-465`
-   - **Details:** `terminal_count` excludes `FAILED` trials and there is no `max_consecutive_failures` circuit breaker, so any deterministic failure loops forever.
-
 ### Medium Severity
 
-2. **`_current_concurrency()` init-budget mismatch (#5):** `experiment.py:196-198` vs `:390` — resolved `max(5, parallel_init)` is not stored on `self.initialization_budget`, prematurely dropping concurrency when `parallel_init > 5`.
+1. **`_current_concurrency()` init-budget mismatch (#5):** `experiment.py:196-198` vs `:390` — resolved `max(5, parallel_init)` is not stored on `self.initialization_budget`, prematurely dropping concurrency when `parallel_init > 5`.
 3. **`TrialPipeline.execute()` loses per-plugin errors on timeout or `wait()` failure (#6):** `trial_pipeline.py:161-179` — `Pipeline.wait()` calls `shutdown()` before raising, so `get_errors()` returns `{}`.
 
 ### Low Severity & Robustness

@@ -9,11 +9,7 @@
 
 ### High / Medium Severity
 
-1. **`PipelineConfig` is transitively coupled to `parallelazy` (B1)**
-   - **Location:** `positronixlab/pipeline/pipeline_config.py:6`
-   - **Details:** `from parallelazy.plugin_data import ManagerOptions` sits at top level alongside pure dataclass `PipelineConfig`, defeating lazy-export isolation for `PipelineConfig`, `PipelineConfigV1`, `PipelineConfigV2`, and `TrialConfig`.
-
-2. **`Pipeline.wait()` error spam, completion-vs-error ordering, and unclamped sleep (B3)**
+1. **`Pipeline.wait()` error spam, completion-vs-error ordering, and unclamped sleep (B3)**
    - **Location:** `positronixlab/pipeline/pipeline.py:142-158`
    - **Details:** Logs `logger.error` every poll when `terminate_on_error=False`, checks `is_error()` before `is_complete()`, and does not clamp `time.sleep(interval)` to remaining timeout.
 

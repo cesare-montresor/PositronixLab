@@ -108,6 +108,7 @@ class Experiment(Generic[TConfig]):
         oom_final_status: str = "abandoned",
         reconcile_running: str = "fail",
         random_seed: int | None = None,
+        max_consecutive_failures: int | None = 10,
     ):
         if trial_pipeline_cls is None and eval_fn is None:
             raise ValueError("Provide either `trial_pipeline_cls` or `eval_fn`.")
@@ -139,6 +140,7 @@ class Experiment(Generic[TConfig]):
         self.oom_final_status = oom_final_status
         self.reconcile_running = reconcile_running
         self.random_seed = random_seed
+        self.max_consecutive_failures = max_consecutive_failures
 
         # Directory layout
         self.exp_dir = os.path.abspath(os.path.join(output_dir, self.name))
@@ -447,6 +449,7 @@ class Experiment(Generic[TConfig]):
         (`COMPLETED` / `ABANDONED` / `EARLY_STOPPED`), then export summary and
         best/Pareto configs.
         """
+        consecutive_failures = 0
         while True:
             terminal_count = sum(
                 1
@@ -503,6 +506,28 @@ class Experiment(Generic[TConfig]):
                 self._retry_oom_solo(t_idx, params, already_solo=already_solo)
 
             self.export_summary()
+
+            batch_completed = any(
+                self.client._experiment.trials[idx].status == TrialStatus.COMPLETED
+                for idx in trials_batch
+                if idx in self.client._experiment.trials
+            )
+            if batch_completed:
+                consecutive_failures = 0
+            else:
+                consecutive_failures += len(trials_batch)
+                if (
+                    self.max_consecutive_failures is not None
+                    and consecutive_failures >= self.max_consecutive_failures
+                ):
+                    logger.error(
+                        "Experiment %r aborting after %d consecutive trial failures.",
+                        self.name,
+                        consecutive_failures,
+                    )
+                    raise RuntimeError(
+                        f"Experiment {self.name!r} aborted after {consecutive_failures} consecutive trial failures."
+                    )
 
         return self.export_best()
 

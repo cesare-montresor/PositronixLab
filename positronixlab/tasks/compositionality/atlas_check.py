@@ -1,8 +1,10 @@
+from __future__ import annotations
+
 import logging
 import math
 import time
 from abc import ABC, abstractmethod
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import torch
 from torch import Tensor, nn
@@ -10,8 +12,10 @@ from torch import Tensor, nn
 from positronixlab.dataprovider.dataprovider import DataProvider
 from positronixlab.deeplearning.deeplearning_base import DeeplearningBase
 from positronixlab.modularobserver.modularobserver import ModularObserver
-from positronixlab.pipeline import PipelineConfig
 from positronixlab.spacemath.spacemath import SpaceMath
+
+if TYPE_CHECKING:
+    from positronixlab.pipeline import PipelineConfig
 
 # PREV: from torch.distributions.kl import kl_divergence  <- kl_divergence dispatches on torch.distributions.Distribution
 #       subclasses (e.g. Categorical), not on raw probability tensors, so calling it on prob_dist/target_dist
@@ -28,7 +32,7 @@ class Distribution(ABC):
     def get_distribution(self) -> Any: pass
 
     @abstractmethod
-    def add(self, other: 'Distribution'): pass
+    def add(self, other: Distribution): pass
 
 
 class DiscreteDistribution(Distribution):

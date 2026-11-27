@@ -17,3 +17,4 @@
 | **#7 (P1, 2026-11-27)** | `export_best()` left stale `best/trial_*.yaml` files | Clears old `trial_*.yaml` files before exporting new bests (`experiment.py:568-571`); xfail removed and passing. |
 | **#8 (P1, 2026-11-27)** | `TrialConfig.from_trial()` failed to set `device` from `gpu_id` when `fixed` had `device=None` | Changed `setdefault` to `if not merged.get("device"):` (`trial_config.py:58-59`); xfail removed and passing. |
 | **#9 (P1, 2026-11-27)** | `TrialPipeline.extract_metrics()` converted `bool` to `float`, crashed on `(mean, None)`, dropped numpy/torch scalars | Skips `bool`, handles `(mean, None)` → `float(mean)`, and unwraps `.item()` scalars (`trial_pipeline.py:112-130`); xfail removed. |
+| **#2 (High, 2026-11-27)** | Unbounded retry loop in `Experiment.run()` on persistent trial failures | Added `max_consecutive_failures: int \| None = 10` circuit breaker to `Experiment.__init__` and `Experiment.run()` (`experiment.py`). |

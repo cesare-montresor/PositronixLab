@@ -19,7 +19,12 @@ import torch
 import torch.nn as nn
 
 from positronixlab.tasks.discoverer import unpack_batch as _unpack_batch
-from positronixlab.tasks.masks import AblationMode, MaskApplier, SubnetworkMask
+from positronixlab.tasks.masks import (
+    AblationMode,
+    BiasMode,
+    MaskApplier,
+    SubnetworkMask,
+)
 from positronixlab.utils.utils import save_data
 
 
@@ -258,10 +263,12 @@ class ModularityBenchmark:
         self,
         eval_fn: Callable[[nn.Module, Iterable[Any]], float] = default_eval_accuracy,
         modes: Sequence[AblationMode] = ("retain", "zero_ablate"),
+        bias_mode: BiasMode = "keep",
         seed: int = 42,
     ) -> None:
         self.eval_fn = eval_fn
         self.modes = tuple(modes)
+        self.bias_mode = bias_mode
         self.seed = seed
 
     def evaluate_mask(
@@ -274,6 +281,7 @@ class ModularityBenchmark:
         subtask: str,
         baseline_accuracy: float | None = None,
         off_target_loaders: dict[str, Iterable[Any]] | None = None,
+        bias_mode: BiasMode | None = None,
     ) -> SubnetworkEvalResult:
         """Evaluate a single ``SubnetworkMask`` on ``target_loader`` (and optional off-target splits)."""
         base_acc = (
@@ -292,8 +300,9 @@ class ModularityBenchmark:
         }
         off_target_scores: dict[str, float] = {}
 
+        resolved_bias_mode = self.bias_mode if bias_mode is None else bias_mode
         for mode in self.modes:
-            with MaskApplier(model, mask, mode=mode, seed=self.seed):
+            with MaskApplier(model, mask, mode=mode, bias_mode=resolved_bias_mode, seed=self.seed):
                 mode_scores[mode] = float(self.eval_fn(model, target_loader))
                 if mode == "zero_ablate" and off_target_loaders:
                     for other_name, other_loader in off_target_loaders.items():

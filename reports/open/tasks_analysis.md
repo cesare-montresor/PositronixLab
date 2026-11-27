@@ -9,17 +9,9 @@
 
 ### Medium Severity
 
-1. **`SubnetworkMask.to_unit_mask()` wrong axis for HuggingFace `Conv1D`**
-   - **Location:** `positronixlab/tasks/masks.py:107-127`
-   - **Details:** Always reduces over `w_mask.shape[0]`, which is incorrect for HuggingFace `Conv1D` weights of shape `(in_features, out_features)` (whereas `_broadcast_unit_mask_to_weight` at `masks.py:47-48` explicitly special-cases `Conv1D`).
-
-2. **`MaskApplier(mode="complement_sampled", bias_mode="mask")` edge case**
+1. **`MaskApplier(mode="complement_sampled", bias_mode="mask")` edge case**
    - **Location:** `positronixlab/tasks/masks.py:465-474`
    - **Details:** When a weight mask is projected to unit level via `any(dim=1)` and >50% of units are active, `eligible_mask=~u_m` has fewer than `n_active_b` entries and `_sample_random_binary_mask` raises `ValueError` even when weight-level sparsity is >50%.
-
-3. **`ModularityBenchmark.evaluate_mask()` does not expose `bias_mode`**
-   - **Location:** `positronixlab/tasks/benchmarks.py:213`
-   - **Details:** Does not accept/forward `bias_mode` to `MaskApplier`.
 
 ### Low Severity & Performance (v0.1.3 C3, C5, D2)
 

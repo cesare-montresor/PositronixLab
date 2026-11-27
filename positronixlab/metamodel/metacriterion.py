@@ -1,9 +1,12 @@
 
-from typing import Any
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any
 
 from torch import nn
 
-from positronixlab.pipeline import PipelineConfig
+if TYPE_CHECKING:
+    from positronixlab.pipeline import PipelineConfig
 
 
 class MetaCriterion:

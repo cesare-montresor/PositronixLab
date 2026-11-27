@@ -101,6 +101,8 @@ class ModularClusterKmeansStream:
             return -1.0  # Silhouette score undefined for k < 2
 
         labels_np = labels.cpu().numpy()
+        if len(np.unique(labels_np)) < 2:
+            return -1.0  # Silhouette score undefined when all samples fall into 1 cluster
 
         if self.precompute_distances:
             score = silhouette_score(self.distance_cache, labels_np, metric='precomputed')
@@ -249,29 +251,35 @@ class ModularClusterKmeansStream:
         self.labels = None
         self.distance_cache = None
 
-        self._effective_max_iter = max_iter_override or self.max_iter
+        self._effective_max_iter = max_iter_override if max_iter_override is not None else self.max_iter
 
-        if self.precompute_distances:
-            dists = self._distance(x, x)
-            self.distance_cache = dists.cpu().numpy()
+        try:
+            if self.precompute_distances:
+                dists = self._distance(x, x)
+                self.distance_cache = dists.cpu().numpy()
 
-        if warm_start_k is not None and k_search_radius is not None:
             bound_min, bound_max = self._compute_k_range(n)
-            k_min = max(bound_min, warm_start_k - k_search_radius)
-            k_max = min(bound_max, warm_start_k + k_search_radius)
-            if self.verbose:
-                print(f"Warm-started search for K in [{k_min}, {k_max}] (center={warm_start_k})")
-            for k in range(k_min, k_max + 1):
-                self._evaluate_k(x, k)
-        else:
-            k_min, k_max = self._compute_k_range(n)
-            if self.verbose:
-                print(f"Adaptive search for K in [{k_min}, {k_max}]")
-            self._adaptive_search(x, k_min, k_max)
-
-        # Reset to the configured default so a future cold-start fit() (no
-        # overrides) doesn't inherit a leftover reduced iteration count.
-        self._effective_max_iter = self.max_iter
+            if bound_min > bound_max:
+                self.best_k = 1
+                self.best_score = -1.0
+                self.centroids = x.mean(dim=0, keepdim=True)
+                self.labels = torch.zeros(n, dtype=torch.long, device=self.device)
+                self.silhouette_scores = {1: -1.0}
+            elif warm_start_k is not None and k_search_radius is not None:
+                k_min = max(bound_min, warm_start_k - k_search_radius)
+                k_max = min(bound_max, warm_start_k + k_search_radius)
+                if self.verbose:
+                    print(f"Warm-started search for K in [{k_min}, {k_max}] (center={warm_start_k})")
+                for k in range(k_min, k_max + 1):
+                    self._evaluate_k(x, k)
+            else:
+                if self.verbose:
+                    print(f"Adaptive search for K in [{bound_min}, {bound_max}]")
+                self._adaptive_search(x, bound_min, bound_max)
+        finally:
+            # Reset to the configured default so a future cold-start fit() (no
+            # overrides) doesn't inherit a leftover reduced iteration count.
+            self._effective_max_iter = self.max_iter
 
         if self.verbose and self.best_k is not None:
             best_score = self.silhouette_scores[self.best_k]

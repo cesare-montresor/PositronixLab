@@ -1,13 +1,17 @@
+from __future__ import annotations
+
 from collections.abc import Callable
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import torch
 from torch import nn
 from torch.utils.hooks import RemovableHandle
 
 from positronixlab.modularobserver.modelmapper import ModelGraph, ModelMapper, ModelNode
-from positronixlab.pipeline import PipelineConfig
 from positronixlab.spacemath.common import is_layer, is_linear
+
+if TYPE_CHECKING:
+    from positronixlab.pipeline import PipelineConfig
 
 PreForwardCallback = Callable[..., Any]
 ForwardCallback = Callable[..., Any]

@@ -7,15 +7,9 @@
 
 ## 1. Open Bugs & Defects
 
-### Medium Severity (Stream Fix Drift)
-
-1. **B5 & B7 fix drift in `ModularClusterKmeansStream`**
-   - **Location:** `modularcluster_kmeans_stream.py:77-81, 99-110, 265-268`
-   - **Details:** Both the `k_min > k_max` small-`n` guard (A6a/B5) and the `< 2` unique-labels silhouette guard (A6b/B7) were fixed in `ModularClusterKmeans` only — `ModularClusterKmeansStream` remains vulnerable to both crashes. Also `# gpu=True` is still commented out at `modularcluster_kmeans_stream.py:124`.
-
 ### Low–Medium Severity
 
-2. **`StreamingClusterTracker` debounce publishes stale assignments, leaks `_pending_k`, and rejects `torch.Tensor` (B8)**
+1. **`StreamingClusterTracker` debounce publishes stale assignments, leaks `_pending_k`, and rejects `torch.Tensor` (B8)**
    - **Location:** `streaming_cluster_tracker.py:113-117, 182-183, 222-229`
    - **Details:** When debounce holds `k`, `update()` republishes previous frame's `last_stats` instead of current clustering at `last_published_k`; `_pending_k` is not reset upon acceptance; `update()` assumes `np.ndarray` and fails on `torch.Tensor`.
 

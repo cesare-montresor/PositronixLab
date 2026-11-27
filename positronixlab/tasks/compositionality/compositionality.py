@@ -1,14 +1,18 @@
+from __future__ import annotations
+
 import logging
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import torch
 import torch.nn as nn
 from torch.utils.data import DataLoader
 
 from positronixlab.dataprovider.dataprovider import DataProvider
-from positronixlab.pipeline import PipelineConfig
 from positronixlab.tasks.compositionality.atlas_check import AtlasCheck
 from positronixlab.tasks.compositionality.weightmask_check import WeightmaskCheck
+
+if TYPE_CHECKING:
+    from positronixlab.pipeline import PipelineConfig
 
 logger = logging.getLogger(__name__)
 
