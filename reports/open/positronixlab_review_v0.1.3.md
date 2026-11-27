@@ -47,12 +47,11 @@
 
 ## 4. Open Packaging & Dependencies (E-series)
 
-- **E1 — Broken README links on PyPI:** Relative links (`docs/`, `examples/tasks/example_atlas_vs_sota.py`) 404 on PyPI; switch to absolute GitHub URLs.
-- **E2 — Heavy hard dependencies used in few files:** `torchsummary` (`metamodel/metamodel.py:11`), `pandas`/`requests` (`higgs_dataprovider.py`, `scan_dataprovider.py`, `math_dataprovider.py`) — make optional or lazy-import.
+- **E2 (remaining):** `pandas`/`requests` (`higgs_dataprovider.py`, `scan_dataprovider.py`, `math_dataprovider.py`) still listed as core dependencies in `pyproject.toml` (`torchsummary` is now lazy-imported in `metamodel.py` and `template/__init__.py` is lazy).
 - **E3 — `faiss-cpu` only:** Add optional `gpu` extra or document choice.
 - **E4 — `Requires-Python >=3.12`:** Verify whether 3.10/3.11 can be supported.
-- **E5 — Optional-dependency top-level imports without extra hints:** `nas/experiment.py:29-31` (`ax.*`), `template/template_base.py:13-17` (`ax.*`), `modularui/*` (`dash`/`plotly`/`flask`), `baselines/lepori/models.py` (`transformers`), `_cvr_gen/{shape,utils}.py` (`cv2`, `PIL`). Raise `ImportError("pip install 'positronixlab[<extra>]'")`.
-- **E6 — `py.typed` shipped without type-checker CI:** 13 implicit-`Optional` (`RUF013`) hits remain; either run `mypy`/`pyright` in CI or remove `py.typed`.
+- **E5 (remaining):** `baselines/lepori/models.py` (`transformers`) and `_cvr_gen/{shape,utils}.py` (`cv2`, `PIL`) still lack `[baselines]` install hints (`[nas]` and `[ui]` hints are now in place).
+- **E6 — `py.typed` CI:** `mypy` and `pyright` are both at **0 errors** locally; wire them into CI.
 - **E7 — `torch>=2.0` lower bound:** Verify `nn.init.kaiming_uniform_(..., generator=gen)` (`tasks/masks.py:412`) minimum PyTorch version.
 
 ---

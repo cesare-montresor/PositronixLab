@@ -40,7 +40,7 @@ PositronixLab keeps its core lightweight and exposes optional capabilities as ex
 | **UMAP** | `pip install "positronixlab[umap]"` | `umap-learn` (CPU manifold projection; `cuML` auto-detected if installed) |
 | **SOTA Baselines** | `pip install "positronixlab[baselines]"` | `NeuroSurgeon`, `transformers`, `opencv-python-headless`, `pillow` |
 | **Everything** | `pip install "positronixlab[all]"` | All runtime extras above |
-| **Development** | `pip install "positronixlab[dev]"` | `pytest`, `pytest-cov`, `pytest-xdist`, `build`, `twine` |
+| **Development** | `pip install "positronixlab[dev]"` | `pytest`, `pytest-cov`, `pytest-xdist`, `ruff`, `mypy`, `pyright` |
 
 To install from source in editable mode:
 
@@ -112,7 +112,7 @@ with MaskApplier(model, atlas_masks["add"], mode="retain"):
     pass
 ```
 
-See [examples/tasks/example_atlas_vs_sota.py](examples/tasks/example_atlas_vs_sota.py) for the complete runnable script.
+See [examples/tasks/example_atlas_vs_sota.py](https://github.com/cesare-montresor/PositronixLab/blob/main/examples/tasks/example_atlas_vs_sota.py) for the complete runnable script.
 
 ---
 
@@ -145,8 +145,8 @@ See [examples/tasks/example_atlas_vs_sota.py](examples/tasks/example_atlas_vs_so
 
 ## Documentation & Examples
 
-* Per-module architecture guides (`*_SYSTEM.md`) and usage tutorials (`*_USAGE.md`) live under [`docs/`](docs/).
-* Standalone runnable examples for each subsystem live under [`examples/`](examples/).
+* Per-module architecture guides (`*_SYSTEM.md`) and usage tutorials (`*_USAGE.md`) live under [`docs/`](https://github.com/cesare-montresor/PositronixLab/tree/main/docs).
+* Standalone runnable examples for each subsystem live under [`examples/`](https://github.com/cesare-montresor/PositronixLab/tree/main/examples).
 
 ---
 
@@ -166,4 +166,4 @@ pytest tests/baselines tests/tasks/test_masks_and_discoverers.py tests/tasks/tes
 
 ## License
 
-Licensed under the [Mozilla Public License 2.0 (MPL-2.0)](LICENSE).
+Licensed under the [Mozilla Public License 2.0 (MPL-2.0)](https://github.com/cesare-montresor/PositronixLab/blob/main/LICENSE).

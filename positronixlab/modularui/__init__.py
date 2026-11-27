@@ -30,7 +30,13 @@ __all__ = sorted(_LAZY_EXPORTS.keys())
 def __getattr__(name: str) -> Any:
     if name in _LAZY_EXPORTS:
         module_path, attr = _LAZY_EXPORTS[name]
-        module = __import__(module_path, fromlist=[attr])
+        try:
+            module = __import__(module_path, fromlist=[attr])
+        except ImportError as exc:
+            raise ImportError(
+                f"positronixlab.modularui.{name} requires optional UI dependencies. "
+                "Install with: pip install 'positronixlab[ui]'"
+            ) from exc
         value = getattr(module, attr)
         globals()[name] = value
         return value

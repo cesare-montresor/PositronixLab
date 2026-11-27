@@ -16,12 +16,18 @@ from typing import (
 
 import yaml
 
-with warnings.catch_warnings():
-    warnings.filterwarnings("ignore", message=r".*torch\.jit\.script.*deprecated.*", category=FutureWarning)
-    warnings.filterwarnings("ignore", category=DeprecationWarning, module=r"^ax(\.|$)")
-    from ax.api.client import Client
-    from ax.api.configs import StorageConfig
-    from ax.core.trial_status import TrialStatus
+try:
+    with warnings.catch_warnings():
+        warnings.filterwarnings("ignore", message=r".*torch\.jit\.script.*deprecated.*", category=FutureWarning)
+        warnings.filterwarnings("ignore", category=DeprecationWarning, module=r"^ax(\.|$)")
+        from ax.api.client import Client
+        from ax.api.configs import StorageConfig
+        from ax.core.trial_status import TrialStatus
+except ImportError as exc:
+    raise ImportError(
+        "positronixlab.nas.Experiment requires `ax-platform>=1.3`. "
+        "Install with: pip install 'positronixlab[nas]'"
+    ) from exc
 
 from positronixlab.nas.trial_config import TrialConfig
 from positronixlab.nas.trial_pipeline import (

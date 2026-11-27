@@ -9,14 +9,20 @@ from typing import Any
 
 import yaml
 
-with warnings.catch_warnings():
-    warnings.filterwarnings("ignore", message=r".*torch\.jit\.script.*deprecated.*", category=FutureWarning)
-    warnings.filterwarnings("ignore", category=DeprecationWarning, module=r"^ax(\.|$)")
-    from ax.api.configs import (
-        ChoiceParameterConfig,
-        DerivedParameterConfig,
-        RangeParameterConfig,
-    )
+try:
+    with warnings.catch_warnings():
+        warnings.filterwarnings("ignore", message=r".*torch\.jit\.script.*deprecated.*", category=FutureWarning)
+        warnings.filterwarnings("ignore", category=DeprecationWarning, module=r"^ax(\.|$)")
+        from ax.api.configs import (
+            ChoiceParameterConfig,
+            DerivedParameterConfig,
+            RangeParameterConfig,
+        )
+except ImportError as exc:
+    raise ImportError(
+        "positronixlab.template requires `ax-platform>=1.3`. "
+        "Install with: pip install 'positronixlab[nas]'"
+    ) from exc
 
 
 class ParameterType(str, Enum):

@@ -9,7 +9,6 @@ from typing import TYPE_CHECKING
 
 import torch
 import torch.nn as nn
-from torchsummary import summary
 
 from positronixlab.metamodel.metacriterion import MetaCriterion
 
@@ -99,6 +98,12 @@ class MetaModel(BaseModel):
             self.to(device_name)
 
     def print(self):
+        try:
+            from torchsummary import summary
+        except ImportError as exc:
+            raise ImportError(
+                "MetaModel.print() requires `torchsummary`. Install with: pip install torchsummary"
+            ) from exc
         summary(self, input_size=(self.config.input_data_shape,), device=str(self.device))
         print(f"Model size: {self.get_model_size():.2f} MB")
 
