@@ -1,6 +1,12 @@
 import copy
 
-import cv2
+try:
+    import cv2
+except ImportError as exc:
+    raise ImportError(
+        "CVR procedural generation requires OpenCV (`cv2`). "
+        "Install with: pip install 'positronixlab[baselines]'"
+    ) from exc
 import numpy as np
 
 gap_max = 0.006

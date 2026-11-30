@@ -73,10 +73,16 @@ class Pipeline(ABC):
         pass
 
     def is_error(self) -> bool:
-        """Return True if any loaded plugin worker is in an error state."""
+        """Return True if any loaded plugin worker is in an error state or died abruptly."""
         statuses = self.plugin_manager.plugin_status_all()
         for status in statuses.values():
             if status.worker_status and status.worker_status.state == "error":
+                return True
+            if (
+                not status.process_alive
+                and status.worker_status is not None
+                and status.worker_status.state == "running"
+            ):
                 return True
         return False
 
@@ -180,7 +186,9 @@ class Pipeline(ABC):
             else:
                 msg = f"[{plugin_id}] Terminated"
 
-            if verbose or has_problem:
+            if has_problem:
+                logger.error(msg)
+            elif verbose:
                 logger.info(msg)
 
     def shutdown(self) -> None:

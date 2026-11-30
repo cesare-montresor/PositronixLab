@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 from abc import ABC, abstractmethod
 from collections.abc import Iterable
 from typing import Any
@@ -85,4 +86,65 @@ class RandomMaskDiscoverer(SubnetworkDiscoverer):
             granularity=self.granularity,  # type: ignore[arg-type]
             masks=masks,
             metadata={"method": self.name, "density": self.density, "seed": self.seed},
+        )
+
+
+class UntrainedModelBaseline(SubnetworkDiscoverer):
+    """Lepori et al. ``Random_Configs`` control: runs ``inner_discoverer`` on a re-initialized copy."""
+
+    name = "untrained_baseline"
+
+    def __init__(
+        self,
+        inner_discoverer: SubnetworkDiscoverer,
+        seed: int = 0,
+    ) -> None:
+        self.inner_discoverer = inner_discoverer
+        self.seed = int(seed)
+        self.name = f"untrained_{inner_discoverer.name}"
+
+    def _reinit_copy(self, model: nn.Module) -> nn.Module:
+        reinit_model = copy.deepcopy(model)
+        first_param = next(reinit_model.parameters(), None)
+        devices = (
+            [first_param.device.index]
+            if (first_param is not None and first_param.is_cuda and first_param.device.index is not None)
+            else []
+        )
+        with torch.random.fork_rng(devices=devices):
+            torch.manual_seed(self.seed)
+            if torch.cuda.is_available():
+                torch.cuda.manual_seed_all(self.seed)
+            for mod in reinit_model.modules():
+                reset_fn = getattr(mod, "reset_parameters", None)
+                if callable(reset_fn):
+                    reset_fn()
+        return reinit_model
+
+    def discover(
+        self,
+        model: nn.Module,
+        dataloader: Iterable[Any],
+        target_layers: list[str] | None = None,
+        mask_name: str = "untrained_baseline",
+        **kwargs: Any,
+    ) -> SubnetworkMask:
+        untrained_model = self._reinit_copy(model)
+        mask = self.inner_discoverer.discover(
+            untrained_model,
+            dataloader,
+            target_layers=target_layers,
+            mask_name=mask_name,
+            **kwargs,
+        )
+        meta = dict(mask.metadata)
+        meta["untrained_control"] = True
+        meta["reinit_seed"] = self.seed
+        meta["inner_method"] = self.inner_discoverer.name
+        return SubnetworkMask(
+            name=mask.name,
+            granularity=mask.granularity,
+            masks=mask.masks,
+            scores=mask.scores,
+            metadata=meta,
         )

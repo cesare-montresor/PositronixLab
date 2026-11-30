@@ -3,15 +3,21 @@
 from positronixlab.tasks.atlas_discoverer import AtlasDiscoverer
 from positronixlab.tasks.benchmarks import (
     BenchmarkReport,
+    CompositionalAblationBenchmark,
     ModularityBenchmark,
     SubnetworkEvalResult,
+    compute_confusion_delta,
+    compute_mask_sharing,
     default_eval_accuracy,
+    evaluate_half_mask_control,
+    evaluate_stability,
     make_accuracy_fn,
     resolve_subtask_criterion,
 )
 from positronixlab.tasks.discoverer import (
     RandomMaskDiscoverer,
     SubnetworkDiscoverer,
+    UntrainedModelBaseline,
     unpack_batch,
 )
 from positronixlab.tasks.masks import (
@@ -25,6 +31,7 @@ __all__ = [
     "AblationMode",
     "AtlasDiscoverer",
     "BenchmarkReport",
+    "CompositionalAblationBenchmark",
     "Granularity",
     "MaskApplier",
     "ModularityBenchmark",
@@ -32,7 +39,12 @@ __all__ = [
     "SubnetworkDiscoverer",
     "SubnetworkEvalResult",
     "SubnetworkMask",
+    "UntrainedModelBaseline",
+    "compute_confusion_delta",
+    "compute_mask_sharing",
     "default_eval_accuracy",
+    "evaluate_half_mask_control",
+    "evaluate_stability",
     "make_accuracy_fn",
     "resolve_subtask_criterion",
     "unpack_batch",

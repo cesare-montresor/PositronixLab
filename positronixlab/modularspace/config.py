@@ -42,3 +42,43 @@ class LayerSpaceConfig(BaseConfig):
     modular_space_sigreg_target: str = "centers"
     modular_space_sigreg_dim: int = 64
     modular_cnn_locality: float = 0.5
+    modular_space_spatial_radius: int = 3
+
+    # Per-layer space sizing
+    modular_space_dim_rule: str = "fixed"  # "fixed" | "sqrt" | "log2"
+    modular_space_dim_factor: float = 1.0
+    modular_space_dim_min: int = 4
+    modular_space_dim_max: int = 32
+
+    # Space geometry post-step projection
+    modular_space_project_sphere: bool = False
+
+    # Scoring / weighting extras
+    modular_space_score_scale: float = 2.0
+    modular_space_relu_zero_guard: bool = False
+    modular_space_freq_ema_decay: float = 0.99
+
+    # Contrast / repulsion extras
+    modular_space_margin: float = 1.0
+    modular_space_repulsion_mode: str = "linear"  # "linear" | "log" | "exp"
+
+    # VICReg regularization (0.0 = disabled)
+    modular_space_loss_vicreg: float = 0.0
+    modular_space_vicreg_var_weight: float = 1.0
+    modular_space_vicreg_cov_weight: float = 1.0
+    modular_space_vicreg_target: str = "positions"  # "positions" | "centers"
+
+    # Cluster-loss warmup / quality gate
+    modular_space_cluster_warmup_epochs: int = 0
+    modular_space_cluster_min_silhouette: float = 0.0
+
+    # Per-layer LR scaling & annealing
+    modular_space_lr_schedule: str = "none"  # "none" | "cosine" | "exp"
+    modular_space_lr_gamma: float = 0.9
+    modular_space_lr_scale_by_dim: bool = False
+
+    # Collapse early stopping
+    modular_space_early_stop: bool = False
+    modular_space_early_stop_patience: int = 2
+    modular_space_early_stop_min_erank: float = 1.5
+    modular_space_early_stop_disp_tol: float = 1e-3

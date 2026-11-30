@@ -66,7 +66,7 @@ def is_activation(module: nn.Module):
     return module.__class__.__module__ == 'torch.nn.modules.activation'
 
 def is_layer(module: nn.Module):
-    if isinstance(module, nn.Identity):
+    if isinstance(module, (nn.Identity, nn.Bilinear)):
         return False
     name = module.__class__.__module__.lower()
     layers = [

@@ -11,6 +11,7 @@ from typing import Any
 from positronixlab.nas.trial_config import TrialConfig
 from positronixlab.pipeline.pipeline import Pipeline
 from positronixlab.pipeline.pipeline_config import PipelineOptions
+from positronixlab.utils.telemetry import ResourceMonitor
 
 logger = logging.getLogger(__name__)
 
@@ -155,21 +156,44 @@ class TrialPipeline(Pipeline):
         extract metrics -> always `shutdown()`.
         """
         t0 = time.monotonic()
+        device_hint = getattr(self.config, "device", None)
+        monitor = ResourceMonitor(device=device_hint)
         try:
-            self.setup()
-            self.run(parallel=parallel_plugins)
-            self.wait(
-                timeout_sec=timeout_sec,
-                poll_interval=poll_interval,
-                terminate_on_error=terminate_on_error,
-            )
+            with monitor:
+                self.setup()
+                self.run(parallel=parallel_plugins)
+                self.wait(
+                    timeout_sec=timeout_sec,
+                    poll_interval=poll_interval,
+                    terminate_on_error=terminate_on_error,
+                )
 
             env = self.get_env() or {}
+            duration = time.monotonic() - t0
+            snap = monitor.snapshot
+            peak_rss = snap.peak_rss_mb
+            peak_vram = snap.peak_vram_mb
+
+            # Aggregate optional per-worker peaks reported via shared env
+            worker_telemetry = env.get("telemetry") or env.get("worker_telemetry")
+            if isinstance(worker_telemetry, dict):
+                for entry in worker_telemetry.values():
+                    if isinstance(entry, dict):
+                        if isinstance(entry.get("peak_rss_mb"), (int, float)):
+                            peak_rss = max(peak_rss, float(entry["peak_rss_mb"]))
+                        if isinstance(entry.get("peak_vram_mb"), (int, float)):
+                            peak_vram = max(peak_vram, float(entry["peak_vram_mb"]))
+
+            metadata = dict(self.extract_metadata(env))
+            metadata.setdefault("trial_duration_sec", duration)
+            metadata.setdefault("trial_peak_rss_mb", peak_rss)
+            metadata.setdefault("trial_peak_vram_mb", peak_vram)
+
             return TrialResult(
                 status="completed",
                 metrics=self.extract_metrics(env),
-                duration_sec=time.monotonic() - t0,
-                metadata=self.extract_metadata(env),
+                duration_sec=duration,
+                metadata=metadata,
                 effective_overrides=self.extract_effective_overrides(env),
             )
 

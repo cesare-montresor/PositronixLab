@@ -28,7 +28,7 @@ from positronixlab.dataprovider.dataprovider import (
 from positronixlab.utils.utils import load_data, save_data
 
 # Layer types supported by both Atlas observation and weight/neuron masking
-MASKABLE_LAYER_TYPES: tuple[type[nn.Module], ...] = (nn.Linear, nn.Conv2d, nn.Conv1d)
+MASKABLE_LAYER_TYPES: tuple[type[nn.Module], ...] = (nn.Linear, nn.Conv2d, nn.Conv1d, nn.Conv3d)
 
 
 def _get_maskable_types() -> tuple[type[nn.Module], ...]:

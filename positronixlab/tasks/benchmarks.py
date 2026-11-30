@@ -10,7 +10,8 @@ from __future__ import annotations
 
 import csv
 import json
-from collections.abc import Callable, Iterable, Sequence
+import math
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -18,6 +19,7 @@ from typing import Any
 import torch
 import torch.nn as nn
 
+from positronixlab.tasks.discoverer import SubnetworkDiscoverer
 from positronixlab.tasks.discoverer import unpack_batch as _unpack_batch
 from positronixlab.tasks.masks import (
     AblationMode,
@@ -25,6 +27,7 @@ from positronixlab.tasks.masks import (
     MaskApplier,
     SubnetworkMask,
 )
+from positronixlab.utils.telemetry import ResourceMonitor
 from positronixlab.utils.utils import save_data
 
 
@@ -402,4 +405,358 @@ class ModularityBenchmark:
             results=results,
             alignments=alignments,
             metadata=dict(metadata or {}),
+        )
+
+
+def compute_mask_sharing(
+    masks: Mapping[str, SubnetworkMask],
+    full_mask: SubnetworkMask | None = None,
+) -> dict[str, Any]:
+    """Csordas et al. (ICLR 2021) multi-task mask sharing & remaining-vs-full metrics.
+
+    For each subtask ``i``:
+        ``sharing(i) = |M_i & (OR_{j != i} M_j)| / |M_i|``
+    """
+    names = list(masks.keys())
+    per_subtask: dict[str, float] = {}
+    remaining_vs_full: dict[str, float] = {}
+
+    for name in names:
+        m_i = masks[name]
+        others = [masks[other] for other in names if other != name]
+        if not others:
+            per_subtask[name] = 0.0
+        else:
+            union_others = others[0]
+            for other_m in others[1:]:
+                union_others = union_others | other_m
+            per_subtask[name] = float(m_i.overlap_fraction(union_others))
+
+        if full_mask is not None:
+            full_l0 = full_mask.l0()
+            if full_l0 == 0:
+                remaining_vs_full[name] = 0.0
+            else:
+                remaining_vs_full[name] = float((m_i & full_mask).l0()) / float(full_l0)
+
+    mean_sharing = sum(per_subtask.values()) / max(1, len(per_subtask))
+    out: dict[str, Any] = {
+        "per_subtask": per_subtask,
+        "mean_sharing": float(mean_sharing),
+    }
+    if full_mask is not None:
+        out["remaining_vs_full"] = remaining_vs_full
+    return out
+
+
+def evaluate_stability(
+    discoverer_factory: Callable[[int], SubnetworkDiscoverer],
+    model: nn.Module,
+    dataloader: Iterable[Any],
+    seeds: Sequence[int] = (0, 1, 2),
+    target_layers: list[str] | None = None,
+) -> dict[str, Any]:
+    """Csordas et al. seed-to-seed stability IoU across independent discovery runs."""
+    masks: list[SubnetworkMask] = []
+    for seed in seeds:
+        disc = discoverer_factory(int(seed))
+        masks.append(
+            disc.discover(
+                model,
+                dataloader,
+                target_layers=target_layers,
+                mask_name=f"seed_{seed}",
+            )
+        )
+
+    native_ious: list[float] = []
+    unit_ious: list[float] = []
+    per_layer_acc: dict[str, list[float]] = {}
+
+    for i in range(len(masks)):
+        for j in range(i + 1, len(masks)):
+            native_ious.append(float(masks[i].iou(masks[j])))
+            unit_ious.append(float(masks[i].to_unit_mask().iou(masks[j].to_unit_mask())))
+            for lname, l_iou in masks[i].per_layer_iou(masks[j]).items():
+                per_layer_acc.setdefault(lname, []).append(float(l_iou))
+
+    def _stats(vals: list[float]) -> tuple[float, float, float]:
+        if not vals:
+            return 1.0, 1.0, 0.0
+        mean_v = sum(vals) / len(vals)
+        var_v = sum((v - mean_v) ** 2 for v in vals) / len(vals)
+        return mean_v, min(vals), math.sqrt(var_v)
+
+    mean_iou, min_iou, std_iou = _stats(native_ious)
+    unit_mean_iou, unit_min_iou, unit_std_iou = _stats(unit_ious)
+    per_layer_stability = {
+        lname: sum(vals) / len(vals) for lname, vals in per_layer_acc.items()
+    }
+    return {
+        "seeds": list(seeds),
+        "mean_iou": mean_iou,
+        "min_iou": min_iou,
+        "std_iou": std_iou,
+        "unit_mean_iou": unit_mean_iou,
+        "unit_min_iou": unit_min_iou,
+        "unit_std_iou": unit_std_iou,
+        "per_layer_stability": per_layer_stability,
+    }
+
+
+def evaluate_half_mask_control(
+    model: nn.Module,
+    mask: SubnetworkMask,
+    target_loader: Iterable[Any],
+    eval_fn: Callable[[nn.Module, Iterable[Any]], float] = default_eval_accuracy,
+    *,
+    mode: AblationMode = "retain",
+    bias_mode: BiasMode = "keep",
+    seed: int = 42,
+) -> dict[str, float]:
+    """Csordas et al. half-mask control: evaluate full vs. first-half vs. second-half masked layers."""
+    topo_keys = [name for name, _ in model.named_modules() if name in mask.masks]
+    if not topo_keys:
+        topo_keys = list(mask.masks.keys())
+    split_idx = max(1, len(topo_keys) // 2)
+    first_keys = set(topo_keys[:split_idx])
+    second_keys = set(topo_keys[split_idx:])
+
+    first_mask = SubnetworkMask(
+        name=f"{mask.name}_first_half",
+        granularity=mask.granularity,
+        masks={k: mask.masks[k] for k in topo_keys if k in first_keys},
+        metadata=dict(mask.metadata),
+    )
+    second_mask = SubnetworkMask(
+        name=f"{mask.name}_second_half",
+        granularity=mask.granularity,
+        masks={k: mask.masks[k] for k in topo_keys if k in second_keys},
+        metadata=dict(mask.metadata),
+    )
+
+    with MaskApplier(model, mask, mode=mode, bias_mode=bias_mode, seed=seed):
+        full_acc = float(eval_fn(model, target_loader))
+
+    if first_mask.masks:
+        with MaskApplier(model, first_mask, mode=mode, bias_mode=bias_mode, seed=seed):
+            first_acc = float(eval_fn(model, target_loader))
+    else:
+        first_acc = float(eval_fn(model, target_loader))
+
+    if second_mask.masks:
+        with MaskApplier(model, second_mask, mode=mode, bias_mode=bias_mode, seed=seed):
+            second_acc = float(eval_fn(model, target_loader))
+    else:
+        second_acc = float(eval_fn(model, target_loader))
+
+    return {
+        "full": full_acc,
+        "first_half": first_acc,
+        "second_half": second_acc,
+    }
+
+
+def compute_confusion_delta(
+    cm_untainted: torch.Tensor | Sequence[Sequence[float]],
+    cm_masked: torch.Tensor | Sequence[Sequence[float]],
+    removed_class: int,
+) -> dict[str, float]:
+    """Compute class-removal confusion matrix delta metrics (zero-row safe)."""
+    c0 = torch.as_tensor(cm_untainted, dtype=torch.float64)
+    c1 = torch.as_tensor(cm_masked, dtype=torch.float64)
+    if c0.ndim != 2 or c0.shape != c1.shape or c0.shape[0] != c0.shape[1]:
+        raise ValueError(f"Expected matching square confusion matrices, got {tuple(c0.shape)} and {tuple(c1.shape)}")
+    n_classes = int(c0.shape[0])
+    if not (0 <= removed_class < n_classes):
+        raise ValueError(f"removed_class {removed_class} out of range [0, {n_classes})")
+
+    row_sum0 = c0.sum(dim=1, keepdim=True)
+    row_sum1 = c1.sum(dim=1, keepdim=True)
+    norm0 = torch.where(row_sum0 > 0, c0 / row_sum0.clamp_min(1.0), torch.zeros_like(c0))
+    norm1 = torch.where(row_sum1 > 0, c1 / row_sum1.clamp_min(1.0), torch.zeros_like(c1))
+
+    target_recall_untainted = float(norm0[removed_class, removed_class].item())
+    target_recall_masked = float(norm1[removed_class, removed_class].item())
+    target_recall_drop = target_recall_untainted - target_recall_masked
+
+    keep_idx = [i for i in range(n_classes) if i != removed_class]
+    if keep_idx:
+        keep_t = torch.tensor(keep_idx, dtype=torch.long)
+        ret_total0 = float(c0[keep_t].sum().item())
+        ret_total1 = float(c1[keep_t].sum().item())
+        ret_diag0 = float(c0[keep_t, keep_t].sum().item())
+        ret_diag1 = float(c1[keep_t, keep_t].sum().item())
+        ret_acc0 = ret_diag0 / ret_total0 if ret_total0 > 0 else 0.0
+        ret_acc1 = ret_diag1 / ret_total1 if ret_total1 > 0 else 0.0
+        retained_acc_delta = ret_acc1 - ret_acc0
+        off_target_leakage = float(norm1[keep_t, removed_class].mean().item())
+    else:
+        retained_acc_delta = 0.0
+        off_target_leakage = 0.0
+
+    frobenius_norm = float(torch.linalg.norm(norm1 - norm0, ord="fro").item())
+    return {
+        "target_recall_untainted": target_recall_untainted,
+        "target_recall_masked": target_recall_masked,
+        "target_recall_drop": target_recall_drop,
+        "retained_acc_delta": retained_acc_delta,
+        "off_target_leakage": off_target_leakage,
+        "frobenius_norm": frobenius_norm,
+    }
+
+
+class CompositionalAblationBenchmark:
+    """Lepori et al. (NeurIPS 2023) 6-split compositional ablation matrix evaluator."""
+
+    def __init__(
+        self,
+        eval_fn: Callable[[nn.Module, Iterable[Any]], float] = default_eval_accuracy,
+        modes: Sequence[AblationMode] = ("retain", "zero_ablate", "complement_sampled"),
+        bias_mode: BiasMode = "keep",
+        seed: int = 42,
+    ) -> None:
+        self.eval_fn = eval_fn
+        self.modes = tuple(modes)
+        self.bias_mode: BiasMode = bias_mode
+        self.seed = int(seed)
+
+    def run(
+        self,
+        model: nn.Module,
+        compositional_dp: Any,
+        discoverers: Mapping[str, SubnetworkDiscoverer],
+        *,
+        target_layers: list[str] | None = None,
+        subtask_a: str | None = None,
+        subtask_b: str | None = None,
+        ablate_a: str | None = None,
+        ablate_b: str | None = None,
+        split_loader_attr: str = "val",
+        dataset_name: str | None = None,
+        model_arch: str = "unknown",
+    ) -> BenchmarkReport:
+        """Discover masks on ``subtask_A`` & ``subtask_B`` and evaluate full set algebra across all splits."""
+        matrix_spec: dict[str, list[str]] = (
+            dict(compositional_dp.eval_matrix_spec())
+            if hasattr(compositional_dp, "eval_matrix_spec")
+            else {}
+        )
+        spec_keys = list(matrix_spec.keys())
+        name_a = subtask_a or (spec_keys[0] if len(spec_keys) >= 1 else "subtask_A")
+        name_b = subtask_b or (spec_keys[1] if len(spec_keys) >= 2 else "subtask_B")
+
+        def _get_loader(split_name: str) -> Iterable[Any]:
+            sub = compositional_dp.get_subtask(split_name)
+            loader = getattr(sub, split_loader_attr, None)
+            if loader is None:
+                loader = getattr(sub, "test", None) or getattr(sub, "train", None)
+            if loader is None:
+                raise ValueError(f"Subtask split '{split_name}' has no '{split_loader_attr}' dataloader.")
+            return loader
+
+        eval_splits: list[str] = []
+        if hasattr(compositional_dp, "list_subtasks"):
+            eval_splits = list(compositional_dp.list_subtasks())
+        for targets in matrix_spec.values():
+            for t in targets:
+                if t not in eval_splits:
+                    eval_splits.append(t)
+        for req in (name_a, name_b):
+            if req not in eval_splits:
+                eval_splits.append(req)
+
+        loaders = {s: _get_loader(s) for s in eval_splits}
+        baselines = {s: float(self.eval_fn(model, ldr)) for s, ldr in loaders.items()}
+
+        # Resolve ablate_A / ablate_B split names for double-dissociation selectivity
+        abl_a = ablate_a or (f"ablate_{name_a}" if f"ablate_{name_a}" in loaders else ("ablate_A" if "ablate_A" in loaders else name_a))
+        abl_b = ablate_b or (f"ablate_{name_b}" if f"ablate_{name_b}" in loaders else ("ablate_B" if "ablate_B" in loaders else name_b))
+
+        bench = ModularityBenchmark(
+            eval_fn=self.eval_fn,
+            modes=self.modes,
+            bias_mode=self.bias_mode,
+            seed=self.seed,
+        )
+
+        results: list[SubnetworkEvalResult] = []
+        compositional_summary: dict[str, dict[str, Any]] = {}
+        first_param = next(model.parameters(), None)
+        device = first_param.device if first_param is not None else torch.device("cpu")
+
+        for method_name, disc in discoverers.items():
+            mon = ResourceMonitor(device=device)
+            with mon:
+                if hasattr(disc, "discover_subtasks"):
+                    ref_loader = loaders.get("base", loaders[name_a])
+                    sub_masks = disc.discover_subtasks(  # type: ignore[attr-defined]
+                        model,
+                        ref_loader,
+                        {name_a: loaders[name_a], name_b: loaders[name_b]},
+                        target_layers=target_layers,
+                    )
+                    mask_a = sub_masks[name_a]
+                    mask_b = sub_masks[name_b]
+                else:
+                    mask_a = disc.discover(
+                        model, loaders[name_a], target_layers=target_layers, mask_name=f"{method_name}_{name_a}"
+                    )
+                    mask_b = disc.discover(
+                        model, loaders[name_b], target_layers=target_layers, mask_name=f"{method_name}_{name_b}"
+                    )
+            snap = mon.snapshot
+
+            algebra_masks: dict[str, SubnetworkMask] = {
+                name_a: mask_a,
+                name_b: mask_b,
+                f"{name_a}_and_{name_b}": mask_a & mask_b,
+                f"{name_a}_or_{name_b}": mask_a | mask_b,
+                f"{name_a}_minus_{name_b}": mask_a - mask_b,
+                f"{name_b}_minus_{name_a}": mask_b - mask_a,
+            }
+
+            split_zero_ablate: dict[str, dict[str, float]] = {}
+            for mask_label, m in algebra_masks.items():
+                split_zero_ablate[mask_label] = {}
+                for split_name in eval_splits:
+                    res = bench.evaluate_mask(
+                        model,
+                        m,
+                        loaders[split_name],
+                        method=method_name,
+                        subtask=f"{mask_label}@{split_name}",
+                        baseline_accuracy=baselines[split_name],
+                    )
+                    res.metadata.setdefault("discovery_duration_sec", snap.wall_time_sec)
+                    res.metadata.setdefault("peak_rss_mb", snap.peak_rss_mb)
+                    res.metadata.setdefault("peak_vram_mb", snap.peak_vram_mb)
+                    res.metadata["mask_expr"] = mask_label
+                    res.metadata["eval_split"] = split_name
+                    results.append(res)
+                    if res.zero_ablate_accuracy is not None:
+                        split_zero_ablate[mask_label][split_name] = res.zero_ablate_accuracy
+
+            sel_a_vs_b = (
+                split_zero_ablate[name_a].get(abl_a, 0.0) - split_zero_ablate[name_a].get(abl_b, 0.0)
+            )
+            sel_b_vs_a = (
+                split_zero_ablate[name_b].get(abl_b, 0.0) - split_zero_ablate[name_b].get(abl_a, 0.0)
+            )
+            compositional_summary[method_name] = {
+                "selectivity_A_vs_B": float(sel_a_vs_b),
+                "selectivity_B_vs_A": float(sel_b_vs_a),
+                "mean_double_dissociation": float(0.5 * (sel_a_vs_b + sel_b_vs_a)),
+                "mask_iou": float(mask_a.iou(mask_b)),
+                "discovery_duration_sec": snap.wall_time_sec,
+                "peak_rss_mb": snap.peak_rss_mb,
+                "peak_vram_mb": snap.peak_vram_mb,
+            }
+
+        return BenchmarkReport(
+            dataset_name=str(dataset_name or getattr(compositional_dp, "name", "compositional")),
+            model_arch=model_arch,
+            baselines=baselines,
+            results=results,
+            metadata={"compositional_summary": compositional_summary},
         )

@@ -1,8 +1,14 @@
 import os
 
-import cv2
+try:
+    import cv2
+    from PIL import Image
+except ImportError as exc:
+    raise ImportError(
+        "CVR procedural generation requires OpenCV (`cv2`) and Pillow (`PIL`). "
+        "Install with: pip install 'positronixlab[baselines]'"
+    ) from exc
 import numpy as np
-from PIL import Image
 
 
 def cat_lists(lists):

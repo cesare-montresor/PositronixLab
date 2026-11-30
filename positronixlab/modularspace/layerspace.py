@@ -1,27 +1,22 @@
 from __future__ import annotations
 
+import math
 from typing import Any
 
 import torch
+import torch.nn.functional as F
 from torch import Tensor
 
 from positronixlab.modularspace.config import LayerSpaceConfig
-from positronixlab.spacemath.contrast import ContrastResult, get_contrast
-from positronixlab.spacemath.losses import (
-    loss_batch_repulsion,
-    loss_centers_repulsion,
-    loss_sigreg,
-    loss_sigreg_centers,
+from positronixlab.modularspace.early_stopping import (
+    LayerStopDecision,
+    SpaceEarlyStopConfig,
+    SpaceEarlyStopper,
 )
-from positronixlab.spacemath.scoring import activations_to_scores
+from positronixlab.modularspace.space_step import SpaceStep, SpaceStepSpec
 from positronixlab.spacemath.space_type import SpaceType
 from positronixlab.spacemath.spacemath import ActivationType
-from positronixlab.spacemath.weighting import (
-    get_weighter,
-    mask_cluster_membership,
-    mask_global_scope,
-    stats_update_,
-)
+from positronixlab.spacemath.weighting import stats_update_, stats_update_ema_
 
 
 class LayerSpace:
@@ -43,31 +38,59 @@ class LayerSpace:
         *,
         # Space geometry
         space_type: str | None = None,
+        project_sphere: bool | None = None,
+        # Per-layer sizing
+        dim_rule: str | None = None,
+        dim_factor: float | None = None,
+        dim_min: int | None = None,
+        dim_max: int | None = None,
         # Activation -> scores options
         score_method: str | None = None,
         arch_reducer: str | None = None,
         apply_activation: bool | None = None,
         active_q: float | None = None,
         cnn_locality_weight: float | None = None,
-        spatial_radius: int = 3,
+        spatial_radius: int | None = None,
+        score_scale: float | None = None,
+        relu_zero_guard: bool | None = None,
         # Weighting options
         weight_method: str | None = None,
         freq_alpha: float | None = None,
+        freq_ema_decay: float | None = None,
         # Contrast options
         contrast_method: str | None = None,
         loss_on: float | None = None,
         loss_off: float | None = None,
         tau: float | None = None,
+        margin: float | None = None,
+        repulsion_mode: str | None = None,
         # Conditional loss weights (0.0 = disabled / skipped)
         loss_global: float | None = None,
         loss_cluster: float | None = None,
         loss_centers: float | None = None,
         loss_batch: float | None = None,
         loss_sigreg: float | None = None,
+        loss_vicreg: float | None = None,
         # SIGReg options
         sigreg_method: str | None = None,
         sigreg_target: str | None = None,
         sigreg_dim: int | None = None,
+        # VICReg options
+        vicreg_var_weight: float | None = None,
+        vicreg_cov_weight: float | None = None,
+        vicreg_target: str | None = None,
+        # Cluster warmup / quality gate
+        cluster_warmup_epochs: int | None = None,
+        cluster_min_silhouette: float | None = None,
+        # Per-layer LR scaling & scheduling
+        lr_schedule: str | None = None,
+        lr_gamma: float | None = None,
+        lr_scale_by_dim: bool | None = None,
+        # Early stopping
+        early_stop: bool | None = None,
+        early_stop_patience: int | None = None,
+        early_stop_min_erank: float | None = None,
+        early_stop_disp_tol: float | None = None,
         eps: float = 1e-8,
     ) -> None:
         self.config = config
@@ -84,6 +107,13 @@ class LayerSpace:
             return default if val is None else val
 
         self.space_type = SpaceType.normalize_name(_pick(space_type, "modular_space_distance", SpaceType.COSINE))
+        self.project_sphere = bool(_pick(project_sphere, "modular_space_project_sphere", False))
+
+        # Per-layer space sizing
+        self.dim_rule = str(_pick(dim_rule, "modular_space_dim_rule", "fixed")).strip().lower()
+        self.dim_factor = float(_pick(dim_factor, "modular_space_dim_factor", 1.0))
+        self.dim_min = int(_pick(dim_min, "modular_space_dim_min", 4))
+        self.dim_max = int(_pick(dim_max, "modular_space_dim_max", 32))
 
         # Scoring stage
         self.score_method = str(_pick(score_method, "modular_space_scoring", "quantile"))
@@ -91,19 +121,22 @@ class LayerSpace:
         self.apply_activation = bool(_pick(apply_activation, "modular_space_apply_activation", False))
         self.active_q = float(_pick(active_q, "modular_space_active_q", 0.80))
         self.cnn_locality_weight = float(_pick(cnn_locality_weight, "modular_cnn_locality", 0.5))
-        self.spatial_radius = int(spatial_radius)
+        self.spatial_radius = int(_pick(spatial_radius, "modular_space_spatial_radius", 3))
+        self.score_scale = float(_pick(score_scale, "modular_space_score_scale", 2.0))
+        self.relu_zero_guard = bool(_pick(relu_zero_guard, "modular_space_relu_zero_guard", False))
 
         # Weighting stage
-        self.weight_method = str(_pick(weight_method, "modular_space_weighting", "raw"))
+        self.weight_method = str(_pick(weight_method, "modular_space_weighting", "raw")).strip().lower()
         self.freq_alpha = float(_pick(freq_alpha, "modular_space_freq_alpha", 0.0))
-        self._weight_fn = get_weighter(self.weight_method)
+        self.freq_ema_decay = float(_pick(freq_ema_decay, "modular_space_freq_ema_decay", 0.99))
 
         # Contrast stage
         self.contrast_method = str(_pick(contrast_method, "modular_space_contrast", "distance_log"))
         self.loss_on = float(_pick(loss_on, "modular_space_loss_on", 1.0))
         self.loss_off = float(_pick(loss_off, "modular_space_loss_off", 1.0))
         self.tau = float(_pick(tau, "modular_space_tau", 0.1))
-        self._contrast_fn = get_contrast(self.contrast_method)
+        self.margin = float(_pick(margin, "modular_space_margin", 1.0))
+        self.repulsion_mode = str(_pick(repulsion_mode, "modular_space_repulsion_mode", "linear")).strip().lower()
 
         # Conditional loss weights (0.0 disables the term completely)
         self.loss_global = float(_pick(loss_global, "modular_space_loss_global", 1.0))
@@ -111,6 +144,7 @@ class LayerSpace:
         self.loss_centers = float(_pick(loss_centers, "modular_space_loss_centers", 0.0))
         self.loss_batch = float(_pick(loss_batch, "modular_space_loss_batch", 0.0))
         self.loss_sigreg = float(_pick(loss_sigreg, "modular_space_loss_sigreg", 1.0))
+        self.loss_vicreg = float(_pick(loss_vicreg, "modular_space_loss_vicreg", 0.0))
 
         # SIGReg stage
         self.sigreg_method = str(_pick(sigreg_method, "modular_space_sigreg_method", "weak"))
@@ -119,12 +153,94 @@ class LayerSpace:
         if self.sigreg_target not in ("centers", "positions"):
             raise ValueError(f"Unknown sigreg_target '{self.sigreg_target}'. Expected 'centers' or 'positions'.")
 
+        # VICReg stage
+        self.vicreg_var_weight = float(_pick(vicreg_var_weight, "modular_space_vicreg_var_weight", 1.0))
+        self.vicreg_cov_weight = float(_pick(vicreg_cov_weight, "modular_space_vicreg_cov_weight", 1.0))
+        self.vicreg_target = str(_pick(vicreg_target, "modular_space_vicreg_target", "positions")).strip().lower()
+        if self.vicreg_target not in ("centers", "positions"):
+            raise ValueError(f"Unknown vicreg_target '{self.vicreg_target}'. Expected 'centers' or 'positions'.")
+
+        # Cluster warmup / quality gate
+        self.cluster_warmup_epochs = int(_pick(cluster_warmup_epochs, "modular_space_cluster_warmup_epochs", 0))
+        self.cluster_min_silhouette = float(_pick(cluster_min_silhouette, "modular_space_cluster_min_silhouette", 0.0))
+
+        # Per-layer LR scaling & scheduling
+        self.lr_schedule = str(_pick(lr_schedule, "modular_space_lr_schedule", "none")).strip().lower()
+        self.lr_gamma = float(_pick(lr_gamma, "modular_space_lr_gamma", 0.9))
+        self.lr_scale_by_dim = bool(_pick(lr_scale_by_dim, "modular_space_lr_scale_by_dim", False))
+
+        # Early stopping
+        es_cfg = SpaceEarlyStopConfig(
+            enabled=bool(_pick(early_stop, "modular_space_early_stop", False)),
+            patience=int(_pick(early_stop_patience, "modular_space_early_stop_patience", 2)),
+            min_erank=float(_pick(early_stop_min_erank, "modular_space_early_stop_min_erank", 1.5)),
+            displacement_tol=float(_pick(early_stop_disp_tol, "modular_space_early_stop_disp_tol", 1e-3)),
+        )
+        self.early_stopper = SpaceEarlyStopper(es_cfg)
+
+        self._step_spec = SpaceStepSpec(
+            space_type=self.space_type,
+            score_method=self.score_method,
+            arch_reducer=self.arch_reducer,
+            apply_activation=self.apply_activation,
+            active_q=self.active_q,
+            cnn_locality_weight=self.cnn_locality_weight,
+            spatial_radius=self.spatial_radius,
+            score_scale=self.score_scale,
+            relu_zero_guard=self.relu_zero_guard,
+            weight_method=self.weight_method,
+            freq_alpha=self.freq_alpha,
+            freq_ema_decay=self.freq_ema_decay,
+            contrast_method=self.contrast_method,
+            loss_on=self.loss_on,
+            loss_off=self.loss_off,
+            tau=self.tau,
+            margin=self.margin,
+            repulsion_mode=self.repulsion_mode,
+            loss_global=self.loss_global,
+            loss_cluster=self.loss_cluster,
+            loss_centers=self.loss_centers,
+            loss_batch=self.loss_batch,
+            loss_sigreg=self.loss_sigreg,
+            loss_vicreg=self.loss_vicreg,
+            sigreg_method=self.sigreg_method,
+            sigreg_target=self.sigreg_target,
+            sigreg_dim=self.sigreg_dim,
+            vicreg_var_weight=self.vicreg_var_weight,
+            vicreg_cov_weight=self.vicreg_cov_weight,
+            vicreg_target=self.vicreg_target,
+            eps=self.eps,
+        )
+        self._step = SpaceStep(self._step_spec)
+        self._weight_fn = self._step._weight_fn
+        self._contrast_fn = self._step._contrast_fn
+
+        self.current_epoch: int = 0
+        self._layer_silhouettes: dict[str, float] = {}
+        self._last_losses: dict[str, float] = {}
+
         self.positions: dict[str, Tensor] = {}
         self.stats: dict[str, Tensor] = {}
+        self.ema_freq: dict[str, Tensor] = {}
         self.optimizers: dict[str, torch.optim.Optimizer] = {}
+        self.schedulers: dict[str, torch.optim.lr_scheduler.LRScheduler] = {}
 
         self._init_layers()
         self._init_space()
+
+    def _resolve_layer_dim(self, num_cus: int) -> int:
+        """Compute embedding dimension for a layer based on `dim_rule`."""
+        if self.dim_rule == "fixed":
+            return int(self.config.modular_space_size)
+        if self.dim_rule == "sqrt":
+            raw = round(self.dim_factor * math.sqrt(max(1, num_cus)))
+            return max(self.dim_min, min(self.dim_max, int(raw)))
+        if self.dim_rule == "log2":
+            raw = round(self.dim_factor * math.log2(max(2, num_cus)))
+            return max(self.dim_min, min(self.dim_max, int(raw)))
+        raise ValueError(
+            f"Unknown modular_space_dim_rule '{self.dim_rule}'. Expected 'fixed', 'sqrt', or 'log2'."
+        )
 
     def _init_layers(self) -> None:
         """Instantiate optional activation modules for each observed layer."""
@@ -135,13 +251,17 @@ class LayerSpace:
             self.observed_layers[layer_id]["activation"] = act_fn
 
     def _init_space(self) -> None:
-        """Allocate per-layer CU positions, optional running stats, and Adam optimizers."""
+        """Allocate per-layer CU positions, optional running stats/EMA, optimizers, and schedulers."""
+        space_epochs = max(1, int(getattr(self.config, "space_epochs", 1)))
+        base_lr = float(self.config.modular_space_lr)
+
         for layer_id, layer_info in self.observed_layers.items():
             num_cus = int(layer_info["out_units"])
+            dim = self._resolve_layer_dim(num_cus)
 
             positions = torch.randn(
                 num_cus,
-                self.config.modular_space_size,
+                dim,
                 device=self.device,
                 requires_grad=True,
             )
@@ -153,10 +273,27 @@ class LayerSpace:
                 torch._dynamo.mark_static_address(stats)
                 self.stats[layer_id] = stats
 
-            self.optimizers[layer_id] = torch.optim.Adam(
-                (positions,),
-                lr=self.config.modular_space_lr,
-            )
+            if self.weight_method in ("ema_freq", "inv_freq_both"):
+                ema = torch.full((num_cus,), 0.5, device=self.device)
+                torch._dynamo.mark_static_address(ema)
+                self.ema_freq[layer_id] = ema
+
+            layer_lr = base_lr / math.sqrt(max(1, dim)) if self.lr_scale_by_dim else base_lr
+            optimizer = torch.optim.Adam((positions,), lr=layer_lr)
+            self.optimizers[layer_id] = optimizer
+
+            if self.lr_schedule == "cosine":
+                self.schedulers[layer_id] = torch.optim.lr_scheduler.CosineAnnealingLR(
+                    optimizer, T_max=space_epochs
+                )
+            elif self.lr_schedule == "exp":
+                self.schedulers[layer_id] = torch.optim.lr_scheduler.ExponentialLR(
+                    optimizer, gamma=self.lr_gamma
+                )
+            elif self.lr_schedule != "none":
+                raise ValueError(
+                    f"Unknown modular_space_lr_schedule '{self.lr_schedule}'. Expected 'none', 'cosine', or 'exp'."
+                )
 
     def get_space(self, layer_id: str):
         """Return (layer_info, positions, optimizer, stats) for `layer_id`."""
@@ -171,17 +308,10 @@ class LayerSpace:
     def score_activations(self, layer_id: str, activations: Tensor) -> Tensor:
         """Convert raw activations for `layer_id` into detached [-1, 1] unit scores."""
         layer_info = self.get_space(layer_id)[0]
-        scores = activations_to_scores(
+        scores = self._step.score_activations(
             activations,
             layer_type=layer_info.get("layer_type", "linear"),
-            score_method=self.score_method,
-            reducer=self.arch_reducer,
             activation_fn=layer_info.get("activation", None),
-            apply_activation=self.apply_activation,
-            active_q=self.active_q,
-            cnn_locality_weight=self.cnn_locality_weight,
-            spatial_radius=self.spatial_radius,
-            eps=self.eps,
         )
         return scores.detach().clone()
 
@@ -196,121 +326,35 @@ class LayerSpace:
         scores = self.score_activations(layer_id, activations)
         return self.process_scores(layer_id, scores, clusters_labels=clusters_labels, unit_mask=unit_mask)
 
+    def _cluster_enabled_for_layer(self, layer_id: str) -> bool:
+        if self.current_epoch < self.cluster_warmup_epochs:
+            return False
+        if self.cluster_min_silhouette > 0.0 and layer_id in self._layer_silhouettes:
+            if self._layer_silhouettes[layer_id] < self.cluster_min_silhouette:
+                return False
+        return True
+
     def compute_loss(
         self,
         positions: Tensor,
         scores: Tensor,
         *,
         stats: Tensor | None = None,
+        ema_freq: Tensor | None = None,
         clusters_labels: Tensor | None = None,
         unit_mask: Tensor | None = None,
+        enable_cluster: bool = True,
     ) -> tuple[Tensor, dict[str, Tensor]]:
         """Conditionally compute all enabled contrast and auxiliary loss terms."""
-        num_units = positions.shape[0]
-        device, dtype = positions.device, positions.dtype
-        zero = positions.new_zeros(())
-
-        # 1) Weighting
-        w_on, w_off = self._weight_fn(
+        return self._step.compute_loss(
+            positions,
             scores,
             stats=stats,
-            freq_alpha=self.freq_alpha,
+            ema_freq=ema_freq,
+            clusters_labels=clusters_labels,
+            unit_mask=unit_mask,
+            enable_cluster=enable_cluster,
         )
-
-        total_loss = zero
-        metrics: dict[str, Tensor] = {}
-
-        contrast_kwargs = dict(
-            space_type=self.space_type,
-            weight_on=self.loss_on,
-            weight_off=self.loss_off,
-            tau=self.tau,
-            eps=self.eps,
-        )
-
-        global_res: ContrastResult | None = None
-        cluster_res: ContrastResult | None = None
-
-        # 2) Global contrast
-        if self.loss_global > 0.0:
-            m_global = mask_global_scope(num_units, device, dtype, unit_mask=unit_mask)
-            global_res = self._contrast_fn(positions, w_on, w_off, m_global, **contrast_kwargs)
-            total_loss = total_loss + self.loss_global * global_res.loss
-            metrics["loss_global"] = global_res.loss
-            metrics["loss_on"] = global_res.loss_on
-            metrics["loss_off"] = global_res.loss_off
-            metrics["frac_mixed_global"] = global_res.mixed.mean().detach()
-
-        # 3) Cluster contrast
-        if self.loss_cluster > 0.0:
-            m_cluster = mask_cluster_membership(
-                clusters_labels,
-                num_units=num_units,
-                device=device,
-                dtype=dtype,
-                unit_mask=unit_mask,
-            )
-            if m_cluster is not None:
-                cluster_res = self._contrast_fn(positions, w_on, w_off, m_cluster, **contrast_kwargs)
-                total_loss = total_loss + self.loss_cluster * cluster_res.loss
-                metrics["loss_cluster"] = cluster_res.loss
-                metrics["frac_mixed_cluster"] = cluster_res.mixed.mean().detach()
-            else:
-                metrics["loss_cluster"] = zero
-
-        primary = cluster_res if cluster_res is not None else global_res
-
-        # 4) Center repulsion (on vs off center separation)
-        if self.loss_centers > 0.0 and global_res is not None:
-            l_centers = loss_centers_repulsion(
-                global_res.centers_on,
-                global_res.centers_off,
-                mixed=global_res.mixed,
-                space_type=self.space_type,
-                eps=self.eps,
-            )
-            total_loss = total_loss + self.loss_centers * l_centers
-            metrics["loss_centers"] = l_centers
-
-        # 5) Batch repulsion (inter-sample center separation)
-        if self.loss_batch > 0.0 and primary is not None:
-            l_batch = loss_batch_repulsion(
-                primary.centers_on,
-                mixed=primary.mixed,
-                space_type=self.space_type,
-                eps=self.eps,
-            )
-            total_loss = total_loss + self.loss_batch * l_batch
-            metrics["loss_batch"] = l_batch
-
-        # 6) SIGReg regularization
-        if self.loss_sigreg > 0.0:
-            if self.sigreg_target == "positions":
-                pts = positions[unit_mask > 0] if unit_mask is not None else positions
-                l_sigreg = loss_sigreg(
-                    pts,
-                    space_type=self.space_type,
-                    method=self.sigreg_method,
-                    sketch_dim=self.sigreg_dim,
-                    eps=self.eps,
-                )
-            else:
-                if primary is not None:
-                    l_sigreg = loss_sigreg_centers(
-                        primary.centers_on,
-                        primary.mixed,
-                        space_type=self.space_type,
-                        method=self.sigreg_method,
-                        sketch_dim=self.sigreg_dim,
-                        eps=self.eps,
-                    )
-                else:
-                    l_sigreg = zero
-            total_loss = total_loss + self.loss_sigreg * l_sigreg
-            metrics["loss_sigreg"] = l_sigreg
-
-        metrics["loss"] = total_loss
-        return total_loss, metrics
 
     def process_scores(
         self,
@@ -327,19 +371,64 @@ class LayerSpace:
         if stats is not None:
             stats_update_(stats, scores)
 
+        ema = self.ema_freq.get(layer_id)
+        if ema is not None:
+            stats_update_ema_(ema, scores, decay=self.freq_ema_decay)
+
         loss, metrics = self.compute_loss(
             positions,
             scores,
             stats=stats,
+            ema_freq=ema,
             clusters_labels=clusters_labels,
             unit_mask=unit_mask,
+            enable_cluster=self._cluster_enabled_for_layer(layer_id),
         )
+        self._last_losses[layer_id] = float(loss.detach().item())
 
-        if loss.requires_grad:
+        if loss.requires_grad and not self.early_stopper.is_frozen(layer_id):
             optimizer.zero_grad(set_to_none=True)
             loss.backward()
             optimizer.step()
+            if self.project_sphere and self.space_type == SpaceType.COSINE:
+                with torch.no_grad():
+                    positions.copy_(F.normalize(positions, p=2, dim=-1, eps=self.eps))
 
         losses_dict = {name: val.detach().cpu().numpy() for name, val in metrics.items()}
         stats_copy = None if stats is None else stats.detach().cpu().numpy()
         return losses_dict, positions.detach(), stats_copy
+
+    def on_epoch_end(
+        self,
+        epoch: int,
+        silhouettes: dict[str, float] | None = None,
+        losses: dict[str, float] | None = None,
+    ) -> dict[str, LayerStopDecision]:
+        """Advance epoch state, step per-layer LR schedulers, and run collapse early stopping."""
+        self.current_epoch = int(epoch) + 1
+        if silhouettes:
+            self._layer_silhouettes.update({k: float(v) for k, v in silhouettes.items()})
+
+        decisions: dict[str, LayerStopDecision] = {}
+        for layer_id, positions in self.positions.items():
+            scheduler = self.schedulers.get(layer_id)
+            if scheduler is not None and not self.early_stopper.is_frozen(layer_id):
+                scheduler.step()
+
+            layer_loss = (
+                float(losses[layer_id])
+                if losses is not None and layer_id in losses
+                else self._last_losses.get(layer_id)
+            )
+            layer_sil = silhouettes.get(layer_id) if silhouettes is not None else None
+            decision = self.early_stopper.check_epoch(
+                layer_id,
+                positions,
+                loss=layer_loss,
+                silhouette=layer_sil,
+            )
+            if decision.restored_positions is not None:
+                with torch.no_grad():
+                    positions.copy_(decision.restored_positions.to(device=positions.device, dtype=positions.dtype))
+            decisions[layer_id] = decision
+        return decisions

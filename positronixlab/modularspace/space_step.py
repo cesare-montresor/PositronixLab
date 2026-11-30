@@ -12,6 +12,8 @@ from positronixlab.spacemath.losses import (
     loss_centers_repulsion,
     loss_sigreg,
     loss_sigreg_centers,
+    loss_vicreg,
+    loss_vicreg_centers,
 )
 from positronixlab.spacemath.scoring import activations_to_scores
 from positronixlab.spacemath.space_type import SpaceType
@@ -40,16 +42,21 @@ class SpaceStepSpec:
     active_q: float = 0.80
     cnn_locality_weight: float = 0.5
     spatial_radius: int = 3
+    score_scale: float = 2.0
+    relu_zero_guard: bool = False
 
     # Weighting stage
     weight_method: str = "raw"
     freq_alpha: float = 0.0
+    freq_ema_decay: float = 0.99
 
     # Contrast stage
     contrast_method: str = "distance_log"
     loss_on: float = 1.0
     loss_off: float = 1.0
     tau: float = 0.1
+    margin: float = 1.0
+    repulsion_mode: str = "linear"
 
     # Scope & auxiliary loss weights (0.0 = disabled)
     loss_global: float = 1.0
@@ -57,11 +64,17 @@ class SpaceStepSpec:
     loss_centers: float = 0.0
     loss_batch: float = 0.0
     loss_sigreg: float = 1.0
+    loss_vicreg: float = 0.0
 
     # SIGReg options
     sigreg_method: str = "weak"
     sigreg_target: str = "centers"  # "centers" | "positions"
     sigreg_dim: int = 64
+
+    # VICReg options
+    vicreg_var_weight: float = 1.0
+    vicreg_cov_weight: float = 1.0
+    vicreg_target: str = "positions"  # "positions" | "centers"
 
     eps: float = 1e-8
 
@@ -102,12 +115,18 @@ _CONFIG_KEY_MAP: dict[str, str] = {
     "modular_space_apply_activation": "apply_activation",
     "modular_space_active_q": "active_q",
     "modular_cnn_locality": "cnn_locality_weight",
+    "modular_space_spatial_radius": "spatial_radius",
+    "modular_space_score_scale": "score_scale",
+    "modular_space_relu_zero_guard": "relu_zero_guard",
     "modular_space_weighting": "weight_method",
     "modular_space_freq_alpha": "freq_alpha",
+    "modular_space_freq_ema_decay": "freq_ema_decay",
     "modular_space_contrast": "contrast_method",
     "modular_space_loss_on": "loss_on",
     "modular_space_loss_off": "loss_off",
     "modular_space_tau": "tau",
+    "modular_space_margin": "margin",
+    "modular_space_repulsion_mode": "repulsion_mode",
     "modular_space_loss_global": "loss_global",
     "modular_space_loss_cluster": "loss_cluster",
     "modular_space_loss_centers": "loss_centers",
@@ -116,6 +135,10 @@ _CONFIG_KEY_MAP: dict[str, str] = {
     "modular_space_sigreg_method": "sigreg_method",
     "modular_space_sigreg_target": "sigreg_target",
     "modular_space_sigreg_dim": "sigreg_dim",
+    "modular_space_loss_vicreg": "loss_vicreg",
+    "modular_space_vicreg_var_weight": "vicreg_var_weight",
+    "modular_space_vicreg_cov_weight": "vicreg_cov_weight",
+    "modular_space_vicreg_target": "vicreg_target",
 }
 
 
@@ -153,6 +176,8 @@ class SpaceStep:
             active_q=s.active_q,
             cnn_locality_weight=s.cnn_locality_weight,
             spatial_radius=s.spatial_radius,
+            score_scale=s.score_scale,
+            relu_zero_guard=s.relu_zero_guard,
             eps=s.eps,
         )
 
@@ -162,8 +187,10 @@ class SpaceStep:
         scores: Tensor,
         *,
         stats: Tensor | None = None,
+        ema_freq: Tensor | None = None,
         clusters_labels: Tensor | None = None,
         unit_mask: Tensor | None = None,
+        enable_cluster: bool = True,
     ) -> tuple[Tensor, dict[str, Tensor]]:
         """
         Compute the composite loss and per-component metrics dict for one batch.
@@ -172,6 +199,7 @@ class SpaceStep:
             positions: (U, D) unit embeddings.
             scores: (bs, U) unit activation scores in [-1, 1].
             stats: Optional (U, 4) running stats for frequency-based weighting.
+            ema_freq: Optional (U,) EMA activation frequency buffer.
             clusters_labels: Optional (U,) integer cluster IDs (-1 = noise).
             unit_mask: Optional (U,) binary mask of active unit slots (for dynamic OverSpace).
 
@@ -186,6 +214,7 @@ class SpaceStep:
         w_on, w_off = self._weight_fn(
             scores,
             stats=stats,
+            ema_freq=ema_freq,
             freq_alpha=s.freq_alpha,
         )
 
@@ -197,6 +226,7 @@ class SpaceStep:
             weight_on=s.loss_on,
             weight_off=s.loss_off,
             tau=s.tau,
+            margin=s.margin,
             eps=s.eps,
         )
 
@@ -214,7 +244,7 @@ class SpaceStep:
             metrics["frac_mixed_global"] = global_res.mixed.mean().detach()
 
         # 2) Cluster contrast
-        if s.loss_cluster > 0.0:
+        if s.loss_cluster > 0.0 and enable_cluster:
             m_cluster = mask_cluster_membership(
                 clusters_labels,
                 num_units=num_units,
@@ -229,6 +259,8 @@ class SpaceStep:
                 metrics["frac_mixed_cluster"] = cluster_res.mixed.mean().detach()
             else:
                 metrics["loss_cluster"] = zero
+        elif s.loss_cluster > 0.0:
+            metrics["loss_cluster"] = zero
 
         # Primary contrast result for center-based auxiliary losses
         primary = cluster_res if cluster_res is not None else global_res
@@ -240,6 +272,7 @@ class SpaceStep:
                 global_res.centers_off,
                 mixed=global_res.mixed,
                 space_type=self.space_type,
+                repulsion_mode=s.repulsion_mode,
                 eps=s.eps,
             )
             total_loss = total_loss + float(s.loss_centers) * l_centers
@@ -251,6 +284,7 @@ class SpaceStep:
                 primary.centers_on,
                 mixed=primary.mixed,
                 space_type=self.space_type,
+                repulsion_mode=s.repulsion_mode,
                 eps=s.eps,
             )
             total_loss = total_loss + float(s.loss_batch) * l_batch
@@ -286,6 +320,35 @@ class SpaceStep:
                 )
             total_loss = total_loss + float(s.loss_sigreg) * l_sigreg
             metrics["loss_sigreg"] = l_sigreg
+
+        # 6) VICReg regularization
+        if s.loss_vicreg > 0.0:
+            v_target = str(s.vicreg_target).strip().lower()
+            if v_target == "positions":
+                pts = positions[unit_mask > 0] if unit_mask is not None else positions
+                l_vicreg = loss_vicreg(
+                    pts,
+                    space_type=self.space_type,
+                    var_weight=s.vicreg_var_weight,
+                    cov_weight=s.vicreg_cov_weight,
+                )
+            elif v_target == "centers":
+                if primary is not None:
+                    l_vicreg = loss_vicreg_centers(
+                        primary.centers_on,
+                        primary.mixed,
+                        space_type=self.space_type,
+                        var_weight=s.vicreg_var_weight,
+                        cov_weight=s.vicreg_cov_weight,
+                    )
+                else:
+                    l_vicreg = zero
+            else:
+                raise ValueError(
+                    f"Unknown vicreg_target '{s.vicreg_target}'. Expected 'centers' or 'positions'."
+                )
+            total_loss = total_loss + float(s.loss_vicreg) * l_vicreg
+            metrics["loss_vicreg"] = l_vicreg
 
         metrics["loss"] = total_loss
         return total_loss, metrics

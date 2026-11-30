@@ -30,10 +30,13 @@ def score_quantile(
     values: Tensor,
     active_q: float = 0.8,
     eps: float = 1e-8,
+    relu_zero_guard: bool = False,
     **kwargs,
 ) -> Tensor:
     """Per-sample quantile threshold normalization to [-1, 1]."""
     q = torch.quantile(values, active_q, interpolation="higher", dim=1, keepdim=True).detach()
+    if relu_zero_guard:
+        q = q.clamp_min(eps)
     return score_normalize_by_threshold(values, q, eps=eps)
 
 
@@ -41,6 +44,7 @@ def score_top_k(
     values: Tensor,
     active_q: float = 0.8,
     eps: float = 1e-8,
+    relu_zero_guard: bool = False,
     **kwargs,
 ) -> Tensor:
     """
@@ -48,10 +52,54 @@ def score_top_k(
     Selects roughly the top `(1 - active_q)` fraction of units as active.
     """
     num_units = values.shape[1]
-    k = max(1, min(num_units - 1, int(round((1.0 - active_q) * num_units))))
+    k = max(1, min(num_units - 1, round((1.0 - active_q) * num_units)))
     topk_vals = torch.topk(values, k=k, dim=1, largest=True, sorted=True).values
     threshold = topk_vals[:, -1:].detach()
+    if relu_zero_guard:
+        threshold = threshold.clamp_min(eps)
     return score_normalize_by_threshold(values, threshold, eps=eps)
+
+
+def score_zscore_row(
+    values: Tensor,
+    scale: float = 2.0,
+    eps: float = 1e-8,
+    **kwargs,
+) -> Tensor:
+    """Per-sample standardization across units mapped smoothly to (-1, 1) via tanh."""
+    mean = values.mean(dim=1, keepdim=True)
+    std = values.std(dim=1, keepdim=True, correction=0)
+    z = (values - mean) / (std + eps)
+    return torch.tanh(z / max(float(scale), eps))
+
+
+def score_zscore_batch(
+    values: Tensor,
+    scale: float = 2.0,
+    eps: float = 1e-8,
+    **kwargs,
+) -> Tensor:
+    """Per-unit standardization across the batch mapped smoothly to (-1, 1) via tanh."""
+    mean = values.mean(dim=0, keepdim=True)
+    std = values.std(dim=0, keepdim=True, correction=0)
+    z = (values - mean) / (std + eps)
+    return torch.tanh(z / max(float(scale), eps))
+
+
+def score_abs_max_row(
+    values: Tensor,
+    active_q: float = 0.8,
+    eps: float = 1e-8,
+    relu_zero_guard: bool = False,
+    **kwargs,
+) -> Tensor:
+    """Unsigned magnitude quantile scoring for pre-activation / signed linear layers."""
+    return score_quantile(
+        values.abs(),
+        active_q=active_q,
+        eps=eps,
+        relu_zero_guard=relu_zero_guard,
+    )
 
 
 def score_sign_preserving_row(
@@ -100,6 +148,9 @@ SCORERS: dict[str, Callable[..., Tensor]] = {
     "sign_preserving_row": score_sign_preserving_row,
     "sign_preserving_batch": score_sign_preserving_batch,
     "softmax": score_softmax,
+    "zscore_row": score_zscore_row,
+    "zscore_batch": score_zscore_batch,
+    "abs_max_row": score_abs_max_row,
 }
 
 
@@ -122,6 +173,8 @@ def activations_to_scores(
     active_q: float = 0.8,
     cnn_locality_weight: float = 0.5,
     spatial_radius: int = 3,
+    score_scale: float = 2.0,
+    relu_zero_guard: bool = False,
     eps: float = 1e-8,
 ) -> Tensor:
     """Convert raw layer activations into standardized [-1, 1] unit scores (bs, U)."""
@@ -138,6 +191,14 @@ def activations_to_scores(
         eps=eps,
     )
 
-    effective_method = "softmax" if isinstance(activation_fn, nn.Softmax) else score_method
+    effective_method = (
+        "softmax" if (apply_activation and isinstance(activation_fn, nn.Softmax)) else score_method
+    )
     scorer_fn = get_scorer(effective_method)
-    return scorer_fn(values, active_q=active_q, eps=eps)
+    return scorer_fn(
+        values,
+        active_q=active_q,
+        scale=score_scale,
+        relu_zero_guard=relu_zero_guard,
+        eps=eps,
+    )

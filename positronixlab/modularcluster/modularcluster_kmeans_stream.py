@@ -78,9 +78,13 @@ class ModularClusterKmeansStream:
 
     def _compute_k_range(self, n: int) -> tuple[int, int]:
         """Compute heuristic K range based on dataset size."""
-        k_min = self.k_min or max(2, int(n ** 0.5 / 2))
-        k_max = self.k_max or min(int((2 * n) ** 0.5), n // 2)
-        return max(2, k_min), min(k_max, n - 1)
+        if n < 2:
+            return 1, 1
+        k_min = self.k_min if self.k_min is not None else max(2, int(n ** 0.5 / 2))
+        k_max = self.k_max if self.k_max is not None else max(2, min(int((2 * n) ** 0.5), n // 2))
+        k_max = min(k_max, n - 1)
+        k_min = min(max(2, k_min), k_max)
+        return k_min, k_max
 
     def _distance(self, x: torch.Tensor, y: torch.Tensor) -> torch.Tensor:
         """Compute pairwise distances between points and centroids."""

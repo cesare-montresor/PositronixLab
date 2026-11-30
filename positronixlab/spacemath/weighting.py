@@ -20,15 +20,33 @@ def stats_update_(stats: Tensor, scores: Tensor, threshold: float = 0.0) -> Tens
     In-place update of running per-unit stats (U, 4):
       [:, 0] count_on
       [:, 1] count_off
-      [:, 2] sum of positive scores
-      [:, 3] sum of negative score magnitudes
+      [:, 2] sum of positive scores (above threshold)
+      [:, 3] sum of negative score magnitudes (below threshold)
     """
     idxs_on, idxs_off = split_active_group(scores, threshold=threshold)
     stats[:, 0] += idxs_on.sum(dim=0)
     stats[:, 1] += idxs_off.sum(dim=0)
-    stats[:, 2] += (scores * idxs_on).clamp_min(0.0).sum(dim=0)
-    stats[:, 3] += (-(scores * idxs_off)).clamp_min(0.0).sum(dim=0)
+    if threshold == 0.0:
+        stats[:, 2] += (scores * idxs_on).clamp_min(0.0).sum(dim=0)
+        stats[:, 3] += (-(scores * idxs_off)).clamp_min(0.0).sum(dim=0)
+    else:
+        stats[:, 2] += ((scores - threshold) * idxs_on).clamp_min(0.0).sum(dim=0)
+        stats[:, 3] += ((threshold - scores) * idxs_off).clamp_min(0.0).sum(dim=0)
     return stats
+
+
+@torch.no_grad()
+def stats_update_ema_(
+    ema_freq: Tensor,
+    scores: Tensor,
+    decay: float = 0.99,
+    threshold: float = 0.0,
+) -> Tensor:
+    """In-place EMA update of per-unit activation rate `ema_freq: (U,)`."""
+    idxs_on, _ = split_active_group(scores, threshold=threshold)
+    batch_freq = idxs_on.to(dtype=ema_freq.dtype).mean(dim=0)
+    ema_freq.mul_(float(decay)).add_(batch_freq, alpha=1.0 - float(decay))
+    return ema_freq
 
 
 def stats_activation_frequency(stats: Tensor) -> Tensor:
@@ -123,6 +141,49 @@ def weight_inv_freq(
     return w_on, w_off
 
 
+def weight_ema_freq(
+    scores: Tensor,
+    *,
+    ema_freq: Tensor | None = None,
+    freq: Tensor | None = None,
+    freq_alpha: float = 0.5,
+    threshold: float = 0.0,
+    min_freq: float = 1e-3,
+    **kwargs,
+) -> tuple[Tensor, Tensor]:
+    """IDF-like inverse-frequency weighting on active units using EMA activation rates."""
+    w_on, w_off = weight_raw(scores, threshold=threshold)
+    effective_freq = ema_freq if ema_freq is not None else freq
+    if effective_freq is not None and freq_alpha > 0.0:
+        g = effective_freq.clamp_min(min_freq).pow(-freq_alpha)
+        w_on = w_on * (g / g.mean().clamp_min(1e-8))
+    return w_on, w_off
+
+
+def weight_inv_freq_both(
+    scores: Tensor,
+    *,
+    stats: Tensor | None = None,
+    freq: Tensor | None = None,
+    ema_freq: Tensor | None = None,
+    freq_alpha: float = 0.5,
+    threshold: float = 0.0,
+    min_freq: float = 1e-3,
+    **kwargs,
+) -> tuple[Tensor, Tensor]:
+    """Apply inverse-frequency scaling to `w_on` and complementary `(1 - f)^-alpha` scaling to `w_off`."""
+    w_on, w_off = weight_raw(scores, threshold=threshold)
+    effective_freq = ema_freq if ema_freq is not None else freq
+    if effective_freq is None and stats is not None:
+        effective_freq = stats_activation_frequency(stats)
+    if effective_freq is not None and freq_alpha > 0.0:
+        g_on = effective_freq.clamp_min(min_freq).pow(-freq_alpha)
+        w_on = w_on * (g_on / g_on.mean().clamp_min(1e-8))
+        g_off = (1.0 - effective_freq).clamp_min(min_freq).pow(-freq_alpha)
+        w_off = w_off * (g_off / g_off.mean().clamp_min(1e-8))
+    return w_on, w_off
+
+
 def weight_uniform(
     scores: Tensor,
     *,
@@ -137,6 +198,8 @@ def weight_uniform(
 WEIGHTERS: dict[str, Callable[..., tuple[Tensor, Tensor]]] = {
     "raw": weight_raw,
     "inv_freq": weight_inv_freq,
+    "ema_freq": weight_ema_freq,
+    "inv_freq_both": weight_inv_freq_both,
     "uniform": weight_uniform,
 }
 

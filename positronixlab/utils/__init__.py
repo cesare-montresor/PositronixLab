@@ -1,3 +1,4 @@
+from positronixlab.utils.telemetry import ResourceMonitor, ResourceSnapshot
 from positronixlab.utils.utils import (
     assert_tensor,
     atomic_write_json,
@@ -25,6 +26,8 @@ from positronixlab.utils.utils import (
 )
 
 __all__ = [
+    "ResourceMonitor",
+    "ResourceSnapshot",
     "assert_tensor",
     "atomic_write_json",
     "camel_to_kebab",

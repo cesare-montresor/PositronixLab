@@ -9,7 +9,8 @@ be benchmarked head-to-head against ``NeuroSurgeonDiscoverer`` and
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+import logging
+from collections.abc import Callable, Iterable
 from typing import Any, Literal
 
 import torch
@@ -28,9 +29,13 @@ from positronixlab.modularspace.layerspace import LayerSpace
 from positronixlab.tasks.discoverer import SubnetworkDiscoverer
 from positronixlab.tasks.discoverer import unpack_batch as _unpack_batch
 from positronixlab.tasks.masks import SubnetworkMask
+from positronixlab.utils.telemetry import ResourceMonitor
+
+logger = logging.getLogger(__name__)
 
 AttributionMode = Literal["selectivity", "contrastive", "raw"]
 EnergyMode = Literal["abs", "relu"]
+ForwardFn = Callable[[nn.Module, Any, torch.device], Any]
 
 
 def _model_device(model: nn.Module) -> torch.device:
@@ -82,6 +87,7 @@ class AtlasDiscoverer(SubnetworkDiscoverer):
         min_active_clusters: int = 1,
         attribution_mode: AttributionMode = "selectivity",
         energy_mode: EnergyMode = "abs",
+        forward_fn: ForwardFn | None = None,
     ) -> None:
         if attribution_mode not in ("selectivity", "contrastive", "raw"):
             raise ValueError(f"Unsupported attribution_mode: {attribution_mode!r}")
@@ -100,10 +106,25 @@ class AtlasDiscoverer(SubnetworkDiscoverer):
         self.min_active_clusters = min_active_clusters
         self.attribution_mode: AttributionMode = attribution_mode
         self.energy_mode: EnergyMode = energy_mode
+        self.forward_fn: ForwardFn | None = forward_fn
 
-        # Populated after fit_atlas() for inspection / reuse
+        # Populated after fit_atlas() for inspection / single-pass reuse
         self.last_positions: dict[str, torch.Tensor] = {}
         self.last_clusters: dict[str, torch.Tensor] = {}
+        self._last_fit_energy: dict[str, torch.Tensor] = {}
+        self._last_fit_loader_id: int | None = None
+
+    def _run_forward(self, model: nn.Module, batch: Any, device: torch.device) -> Any:
+        if self.forward_fn is not None:
+            return self.forward_fn(model, batch, device)
+        if isinstance(batch, dict):
+            moved = {
+                k: (v.to(device) if isinstance(v, torch.Tensor) else v)
+                for k, v in batch.items()
+            }
+            return model(**moved)
+        x, _ = _unpack_batch(batch)
+        return model(x.to(device))
 
     def _build_config(self) -> LayerSpaceConfig:
         if self.layer_space_config is not None:
@@ -188,15 +209,29 @@ class AtlasDiscoverer(SubnetworkDiscoverer):
 
         was_training = model.training
         model.eval()
+        n_epochs = max(1, self.atlas_epochs)
+        fit_sums: dict[str, torch.Tensor] = {}
+        fit_counts: dict[str, int] = {k: 0 for k in valid_layers}
         try:
-            for _ in range(max(1, self.atlas_epochs)):
+            for ep in range(n_epochs):
+                is_last_epoch = ep == n_epochs - 1
                 for batch in dataloader:
-                    x, _ = _unpack_batch(batch)
-                    x = x.to(device)
                     captured.clear()
                     with torch.no_grad():
-                        model(x)
+                        self._run_forward(model, batch, device)
                     for layer_name, act in captured.items():
+                        if is_last_epoch:
+                            batch_sum = (
+                                act.clamp_min(0.0).sum(dim=0)
+                                if self.energy_mode == "relu"
+                                else act.abs().sum(dim=0)
+                            )
+                            fit_sums[layer_name] = (
+                                batch_sum
+                                if layer_name not in fit_sums
+                                else (fit_sums[layer_name] + batch_sum)
+                            )
+                            fit_counts[layer_name] += int(act.shape[0])
                         if act.shape[0] < 2:
                             continue
                         layer_space.process_activations(layer_name, act)
@@ -204,6 +239,13 @@ class AtlasDiscoverer(SubnetworkDiscoverer):
             for h in handles:
                 h.remove()
             model.train(was_training)
+
+        self._last_fit_energy = {
+            k: (fit_sums[k] / fit_counts[k]).cpu()
+            for k in valid_layers
+            if k in fit_sums and fit_counts[k] > 0
+        }
+        self._last_fit_loader_id = id(dataloader)
 
         # Cluster each layer's learned CU positions on CPU
         positions_by_layer: dict[str, torch.Tensor] = {}
@@ -214,14 +256,34 @@ class AtlasDiscoverer(SubnetworkDiscoverer):
             positions_by_layer[layer_name] = pos
             n_units = pos.shape[0]
             if n_units < 4:
+                logger.info(
+                    "Layer '%s' has %d units (< 4); assigning single cluster.",
+                    layer_name,
+                    n_units,
+                )
                 clusters_by_layer[layer_name] = torch.zeros(n_units, dtype=torch.long)
                 continue
 
             k_min = self.k_min if self.k_min is not None else 2
-            k_max = self.k_max if self.k_max is not None else min(max(2, n_units // 2), 8)
+            if self.k_max is None:
+                k_max = min(max(2, n_units // 2), 8)
+                if n_units // 2 > 8:
+                    logger.info(
+                        "Layer '%s' (%d units): capping default k_max to 8 (set k_max explicitly to override).",
+                        layer_name,
+                        n_units,
+                    )
+            else:
+                k_max = self.k_max
             k_max = min(k_max, n_units - 1)
             k_min = min(k_min, k_max)
             if k_min < 2 or k_max < 2:
+                logger.info(
+                    "Layer '%s': degenerate k range [%d, %d]; assigning single cluster.",
+                    layer_name,
+                    k_min,
+                    k_max,
+                )
                 clusters_by_layer[layer_name] = torch.zeros(n_units, dtype=torch.long)
                 continue
 
@@ -283,8 +345,7 @@ class AtlasDiscoverer(SubnetworkDiscoverer):
         try:
             with torch.no_grad():
                 for batch in dataloader:
-                    x, _ = _unpack_batch(batch)
-                    model(x.to(device))
+                    self._run_forward(model, batch, device)
         finally:
             for h in handles:
                 h.remove()
@@ -515,10 +576,27 @@ class AtlasDiscoverer(SubnetworkDiscoverer):
     ) -> SubnetworkMask:
         """Fit Atlas on *dataloader* and return the top-attributed unit subnetwork."""
         _ensure_reiterable(dataloader, "dataloader")
-        _, clusters_by_layer = self.fit_atlas(model, dataloader, target_layers=target_layers)
-        layers = list(clusters_by_layer.keys())
-        energy = self._collect_mean_unit_energy(model, dataloader, layers)
-        return self._clusters_to_unit_mask(clusters_by_layer, energy, mask_name=mask_name)
+        monitor = ResourceMonitor(device=_model_device(model))
+        with monitor:
+            _, clusters_by_layer = self.fit_atlas(model, dataloader, target_layers=target_layers)
+            layers = list(clusters_by_layer.keys())
+            if self._last_fit_loader_id == id(dataloader) and all(
+                k in self._last_fit_energy for k in layers
+            ):
+                energy = {k: self._last_fit_energy[k] for k in layers}
+            else:
+                energy = self._collect_mean_unit_energy(model, dataloader, layers)
+        snap = monitor.snapshot
+        return self._clusters_to_unit_mask(
+            clusters_by_layer,
+            energy,
+            mask_name=mask_name,
+            extra_metadata={
+                "discovery_duration_sec": snap.wall_time_sec,
+                "peak_rss_mb": snap.peak_rss_mb,
+                "peak_vram_mb": snap.peak_vram_mb,
+            },
+        )
 
     def discover_subtasks(
         self,
@@ -528,19 +606,29 @@ class AtlasDiscoverer(SubnetworkDiscoverer):
         target_layers: list[str] | None = None,
     ) -> dict[str, SubnetworkMask]:
         """Fit ONE shared Atlas on *reference_dataloader* and attribute all subtasks at once."""
-        if self.attribution_mode == "selectivity":
+        if self.attribution_mode == "selectivity" or self.atlas_epochs > 1:
             _ensure_reiterable(reference_dataloader, "reference_dataloader")
         _, clusters_by_layer = self.fit_atlas(
             model, reference_dataloader, target_layers=target_layers
         )
         layers = list(clusters_by_layer.keys())
-        ref_energy = (
-            self._collect_mean_unit_energy(model, reference_dataloader, layers)
-            if self.attribution_mode == "selectivity"
-            else None
-        )
+        ref_energy: dict[str, torch.Tensor] | None = None
+        if self.attribution_mode == "selectivity":
+            if self._last_fit_loader_id == id(reference_dataloader) and all(
+                k in self._last_fit_energy for k in layers
+            ):
+                ref_energy = {k: self._last_fit_energy[k] for k in layers}
+            else:
+                ref_energy = self._collect_mean_unit_energy(model, reference_dataloader, layers)
         energy_by_subtask = {
-            subtask_name: self._collect_mean_unit_energy(model, loader, layers)
+            subtask_name: (
+                {k: self._last_fit_energy[k] for k in layers}
+                if (
+                    self._last_fit_loader_id == id(loader)
+                    and all(k in self._last_fit_energy for k in layers)
+                )
+                else self._collect_mean_unit_energy(model, loader, layers)
+            )
             for subtask_name, loader in subtask_dataloaders.items()
         }
         return self.attribute_from_unit_energy(

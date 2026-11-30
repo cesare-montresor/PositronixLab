@@ -95,7 +95,10 @@ class HFForwardShim(nn.Module):
         self.model = model
 
     def forward(self, *args: Any, return_dict: bool = True, **kwargs: Any) -> Any:
-        if "x" in kwargs and len(kwargs) == 1 and not args:
+        pos_args = kwargs.pop("_pos_args", ())
+        if pos_args:
+            out = self.model(*pos_args, *args, **kwargs)
+        elif "x" in kwargs and len(kwargs) == 1 and not args:
             out = self.model(kwargs["x"])
         else:
             out = self.model(*args, **kwargs)
@@ -137,8 +140,7 @@ class NeuroSurgeonWrappedModel(nn.Module):
             if len(args) == 1 and not kwargs:
                 out = self.circuit_model(x=args[0])
             else:
-                # Invoke wrapped_model directly via CircuitModel.forward kwargs
-                out = self.circuit_model.wrapped_model(*args, **kwargs)
+                out = self.circuit_model(_pos_args=args, **kwargs)
         else:
             out = self.circuit_model(**kwargs)
         return out.logits if hasattr(out, "logits") else out

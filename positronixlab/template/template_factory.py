@@ -5,6 +5,11 @@ from positronixlab.template.template_covertype import TemplateCovertype
 from positronixlab.template.template_fmnist import TemplateFMnistCNN, TemplateFMnistFC
 from positronixlab.template.template_higgs import TemplateHiggs
 from positronixlab.template.template_mnist import TemplateMnistCNN, TemplateMnistFC
+from positronixlab.template.template_sota import (
+    TemplateSotaAddMul,
+    TemplateSotaCVR,
+    TemplateSotaSynEval,
+)
 from positronixlab.template.template_variant import TemplateVariant, TemplateVariantList
 
 
@@ -16,17 +21,20 @@ class TemplateFactory:
         'mnist_fc': TemplateMnistFC,
         'mnist_cnn': TemplateMnistCNN,
         'fmnist_fc': TemplateFMnistFC,
-        'fmnist_cnn': TemplateFMnistCNN
+        'fmnist_cnn': TemplateFMnistCNN,
+        'sota_add_mul': TemplateSotaAddMul,
+        'sota_cvr': TemplateSotaCVR,
+        'sota_syneval': TemplateSotaSynEval,
     }
 
     @classmethod
     def AddTemplate(cls, experiment: str, template_cls: type[TemplateBase]):
-        TemplateFactory.EXPERIMENTS[experiment] = template_cls
+        cls.EXPERIMENTS[experiment] = template_cls
     
 
     @classmethod
     def FromName(cls, experiment: str, name: str | None = None) -> TemplateBase:
-        template_class = TemplateFactory.EXPERIMENTS.get(experiment, None)
+        template_class = cls.EXPERIMENTS.get(experiment, None)
         
         if template_class is None:
             raise ValueError(f"Unknown experiment: {experiment}")

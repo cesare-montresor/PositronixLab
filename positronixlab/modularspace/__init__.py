@@ -5,6 +5,7 @@ from .custertracker import (
     ClusterState,
     ClusterTracker,
 )
+from .early_stopping import LayerStopDecision, SpaceEarlyStopConfig, SpaceEarlyStopper
 from .layerspace import LayerSpace
 from .presets import PRESETS, get_preset, get_preset_spec, list_presets
 from .space_step import SpaceStep, SpaceStepSpec
@@ -29,9 +30,12 @@ __all__ = [
     "ClusterTracker",
     "LayerSpace",
     "LayerSpaceConfig",
+    "LayerStopDecision",
     "ModularOverSpace",
     "ModularSpace",
     "PRESETS",
+    "SpaceEarlyStopConfig",
+    "SpaceEarlyStopper",
     "get_preset",
     "get_preset_spec",
     "list_presets",

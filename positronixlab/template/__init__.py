@@ -22,6 +22,12 @@ if TYPE_CHECKING:
     )
     from positronixlab.template.template_higgs import TemplateHiggs
     from positronixlab.template.template_mnist import TemplateMnistCNN, TemplateMnistFC
+    from positronixlab.template.template_sota import (
+        TemplateAtlasV2,
+        TemplateSotaAddMul,
+        TemplateSotaCVR,
+        TemplateSotaSynEval,
+    )
     from positronixlab.template.template_variant import (
         TemplateVariant,
         TemplateVariantList,
@@ -30,6 +36,7 @@ if TYPE_CHECKING:
 _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
     "ParameterType": ("positronixlab.template.template_base", "ParameterType"),
     "TemplateAtlas": ("positronixlab.template.template_base", "TemplateAtlas"),
+    "TemplateAtlasV2": ("positronixlab.template.template_sota", "TemplateAtlasV2"),
     "TemplateBase": ("positronixlab.template.template_base", "TemplateBase"),
     "TemplateCNN": ("positronixlab.template.template_base", "TemplateCNN"),
     "TemplateCovertype": ("positronixlab.template.template_covertype", "TemplateCovertype"),
@@ -41,6 +48,9 @@ _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
     "TemplateHiggs": ("positronixlab.template.template_higgs", "TemplateHiggs"),
     "TemplateMnistCNN": ("positronixlab.template.template_mnist", "TemplateMnistCNN"),
     "TemplateMnistFC": ("positronixlab.template.template_mnist", "TemplateMnistFC"),
+    "TemplateSotaAddMul": ("positronixlab.template.template_sota", "TemplateSotaAddMul"),
+    "TemplateSotaCVR": ("positronixlab.template.template_sota", "TemplateSotaCVR"),
+    "TemplateSotaSynEval": ("positronixlab.template.template_sota", "TemplateSotaSynEval"),
     "TemplateVariant": ("positronixlab.template.template_variant", "TemplateVariant"),
     "TemplateVariantFactory": ("positronixlab.template.template_factory", "TemplateVariantFactory"),
     "TemplateVariantList": ("positronixlab.template.template_variant", "TemplateVariantList"),
@@ -60,6 +70,7 @@ def __getattr__(name: str) -> Any:
 __all__ = [
     "ParameterType",
     "TemplateAtlas",
+    "TemplateAtlasV2",
     "TemplateBase",
     "TemplateCNN",
     "TemplateCovertype",
@@ -71,6 +82,9 @@ __all__ = [
     "TemplateHiggs",
     "TemplateMnistCNN",
     "TemplateMnistFC",
+    "TemplateSotaAddMul",
+    "TemplateSotaCVR",
+    "TemplateSotaSynEval",
     "TemplateVariant",
     "TemplateVariantFactory",
     "TemplateVariantList",
