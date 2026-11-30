@@ -148,6 +148,15 @@ class CVRResNetModel(SOTAModel):
                 f"Choose from {sorted(builders.keys())}."
             )
 
+        if pretrained and use_instance_norm:
+            import warnings
+
+            warnings.warn(
+                "CVRResNetModel ignores pretrained=True when use_instance_norm=True "
+                "(torchvision pretrained weights require BatchNorm2d).",
+                UserWarning,
+                stacklevel=2,
+            )
         weights = "DEFAULT" if (pretrained and not use_instance_norm) else None
         backbone: Any = builders[backbone_name](weights=weights, norm_layer=norm_layer)
         num_ftrs = backbone.fc.in_features
@@ -223,7 +232,13 @@ class CVRViTModel(SOTAModel):
         device: torch.device | str | None = None,
     ) -> None:
         super().__init__(name=name or "CVR_ViT", device=device)
-        from transformers import ViTConfig, ViTModel
+        try:
+            from transformers import ViTConfig, ViTModel
+        except ImportError as exc:
+            raise ImportError(
+                "CVRViTModel requires `transformers`. "
+                "Install with: pip install 'positronixlab[baselines]'"
+            ) from exc
 
         if pretrained_name is not None:
             self.backbone = ViTModel.from_pretrained(pretrained_name)
@@ -287,7 +302,13 @@ class SynEvalBertModel(SOTAModel):
         device: torch.device | str | None = None,
     ) -> None:
         super().__init__(name=name or "SynEval_BERT", device=device)
-        from transformers import BertConfig, BertModel
+        try:
+            from transformers import BertConfig, BertModel
+        except ImportError as exc:
+            raise ImportError(
+                "SynEvalBertModel requires `transformers`. "
+                "Install with: pip install 'positronixlab[baselines]'"
+            ) from exc
 
         if pretrained_name is not None:
             self.backbone = BertModel.from_pretrained(pretrained_name)

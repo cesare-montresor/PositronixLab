@@ -30,15 +30,12 @@
 ## 2. Bugs, Edge Cases & Hygiene Findings
 
 ### Medium Severity
-1. **`CVRResNetModel` silently ignores `pretrained=True` when `use_instance_norm=True` (the default)**
-   - **Location:** `positronixlab/baselines/lepori/models.py:149`
-   - **Details:** `weights = "DEFAULT" if (pretrained and not use_instance_norm) else None` silently drops pretrained weights with no warning when callers pass `pretrained=True` with default `use_instance_norm=True`.
-2. **`NeuroSurgeonWrappedModel.forward(*args, **kwargs)` bypasses `CircuitModel` for multi-arg positional calls**
+1. **`NeuroSurgeonWrappedModel.forward(*args, **kwargs)` bypasses `CircuitModel` for multi-arg positional calls**
    - **Location:** `positronixlab/baselines/neurosurgeon/adapter.py:136-141`
    - **Details:** When `len(args) > 1`, it calls `self.circuit_model.wrapped_model(*args, **kwargs)` directly, bypassing `CircuitModel.forward`.
-3. **Missing optional-dependency hints for `transformers`, `cv2`, and `PIL`**
-   - **Location:** `lepori/models.py:224, 288`, `lepori/_cvr_gen/shape.py:4`, `lepori/_cvr_gen/utils.py:4, 6`
-   - **Details:** Raw top-level/inline imports raise bare `ModuleNotFoundError` instead of recommending `pip install "positronixlab[baselines]"`.
+2. **Missing optional-dependency hints for `cv2` and `PIL` in vendored `_cvr_gen/`**
+   - **Location:** `lepori/_cvr_gen/shape.py:4`, `lepori/_cvr_gen/utils.py:4, 6`
+   - **Details:** Raw top-level imports raise bare `ModuleNotFoundError` instead of recommending `pip install "positronixlab[baselines]"`. (`transformers` hints in `lepori/models.py` are now resolved.)
 
 ### Low Severity & Vendored Hygiene
 4. **`CsordasGumbelDiscoverer` lacks reproducibility seed, `GradNormTracker`, and `n_mask_samples`** (`csordas/discoverer.py:17-31, 68-82`): `_gumbel_sigmoid_ste` draws from the global RNG with no configurable `seed`/`torch.Generator`.

@@ -17,8 +17,9 @@ def score_normalize_by_threshold(values: Tensor, threshold: Tensor, eps: float =
     idxs_on = values >= threshold
     idxs_off = ~idxs_on
 
-    scores_on = (values - threshold + eps) * idxs_on
-    scores_off = ((values - threshold) - eps) * idxs_off
+    zeros = torch.zeros_like(values)
+    scores_on = torch.where(idxs_on, values - threshold + eps, zeros)
+    scores_off = torch.where(idxs_off, (values - threshold) - eps, zeros)
 
     scores_max = scores_on.amax(dim=1, keepdim=True).abs() + eps
     scores_min = scores_off.amin(dim=1, keepdim=True).abs() + eps

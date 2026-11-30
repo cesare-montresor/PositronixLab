@@ -130,6 +130,8 @@ class Pipeline(ABC):
 
         t0 = time.monotonic()
         last_log = t0
+        logged_error_detail: str | None = None
+        self._last_errors: dict[str, list[str]] = {}
 
         while True:
             now = time.monotonic()
@@ -139,21 +141,26 @@ class Pipeline(ABC):
 
             if self.is_error():
                 errors = self.get_errors()
+                self._last_errors = errors
                 flat = [msg for msgs in errors.values() for msg in msgs]
                 detail = "\n".join(flat) if flat else "Plugin worker entered error state."
                 if stop_on_err:
                     self.shutdown()
                     raise RuntimeError(detail)
-                logger.error("Plugin error detected (terminate_on_error=False): %s", detail)
+                if detail != logged_error_detail:
+                    logger.error("Plugin error detected (terminate_on_error=False): %s", detail)
+                    logged_error_detail = detail
 
             if self.is_complete():
                 return
 
             if timeout is not None and (now - t0) >= timeout:
+                self._last_errors = self.get_errors()
                 self.shutdown()
                 raise TimeoutError(f"Pipeline exceeded timeout of {timeout}s")
 
-            time.sleep(interval)
+            sleep_for = interval if timeout is None else min(interval, max(0.0, timeout - (time.monotonic() - t0)))
+            time.sleep(sleep_for)
 
     def _log_status_snapshot(self, elapsed: float, verbose: bool) -> None:
         statuses = self.plugin_manager.plugin_status_all()

@@ -9,11 +9,7 @@
 
 ### High / Medium Severity
 
-1. **`Pipeline.wait()` error spam, completion-vs-error ordering, and unclamped sleep (B3)**
-   - **Location:** `positronixlab/pipeline/pipeline.py:142-158`
-   - **Details:** Logs `logger.error` every poll when `terminate_on_error=False`, checks `is_error()` before `is_complete()`, and does not clamp `time.sleep(interval)` to remaining timeout.
-
-3. **`Pipeline.is_error()` misses abrupt worker crashes (SIGKILL / OOM) (B4)**
+1. **`Pipeline.is_error()` misses abrupt worker crashes (SIGKILL / OOM) (B4)**
    - **Location:** `positronixlab/pipeline/pipeline.py:77-83`
    - **Details:** Only checks `worker_status.state == "error"`, missing workers whose process died abruptly while `worker_status` is `None` or `"running"`.
 

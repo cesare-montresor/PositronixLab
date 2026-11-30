@@ -7,11 +7,6 @@
 
 ## 1. Open Bugs & Defects
 
-### Medium Severity
-
-1. **`_current_concurrency()` init-budget mismatch (#5):** `experiment.py:196-198` vs `:390` — resolved `max(5, parallel_init)` is not stored on `self.initialization_budget`, prematurely dropping concurrency when `parallel_init > 5`.
-3. **`TrialPipeline.execute()` loses per-plugin errors on timeout or `wait()` failure (#6):** `trial_pipeline.py:161-179` — `Pipeline.wait()` calls `shutdown()` before raising, so `get_errors()` returns `{}`.
-
 ### Low Severity & Robustness
 
 4. **`eval_fn` returning `TrialResult` leaves `duration_sec=0.0` (#10):** `experiment.py:346-347`.

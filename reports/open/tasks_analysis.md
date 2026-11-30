@@ -7,12 +7,6 @@
 
 ## 1. Open Issues in New Unified `tasks/` API
 
-### Medium Severity
-
-1. **`MaskApplier(mode="complement_sampled", bias_mode="mask")` edge case**
-   - **Location:** `positronixlab/tasks/masks.py:465-474`
-   - **Details:** When a weight mask is projected to unit level via `any(dim=1)` and >50% of units are active, `eligible_mask=~u_m` has fewer than `n_active_b` entries and `_sample_random_binary_mask` raises `ValueError` even when weight-level sparsity is >50%.
-
 ### Low Severity & Performance (v0.1.3 C3, C5, D2)
 
 4. **Single-tensor input assumption (C3):** `atlas_discoverer.py:217-221, 310-311` calls `model(x.to(device))` with no `forward_fn`/`input_adapter` for dict/multi-tensor batches.

@@ -202,6 +202,7 @@ class Experiment(Generic[TConfig]):
         init_budget = self.initialization_budget
         if init_budget is None and self.parallel_init > 1:
             init_budget = max(5, self.parallel_init)
+            self.initialization_budget = init_budget
 
         client.configure_generation_strategy(
             method=self.generation_method,  # type: ignore[arg-type]

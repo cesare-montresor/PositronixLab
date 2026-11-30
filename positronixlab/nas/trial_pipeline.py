@@ -174,15 +174,16 @@ class TrialPipeline(Pipeline):
             )
 
         except TimeoutError as exc:
+            errors = self.get_errors() if not self._closed else getattr(self, "_last_errors", {})
             return TrialResult(
                 status="timeout",
                 duration_sec=time.monotonic() - t0,
-                errors=self.get_errors(),
+                errors=errors,
                 reason=str(exc),
             )
         except Exception as exc:
             msg = f"{type(exc).__name__}: {exc}"
-            errors = self.get_errors() if not self._closed else {}
+            errors = self.get_errors() if not self._closed else getattr(self, "_last_errors", {})
             if not errors:
                 errors = {"pipeline": [msg]}
             combined = "\n".join([msg, *[m for msgs in errors.values() for m in msgs]])

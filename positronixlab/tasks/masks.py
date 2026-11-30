@@ -475,9 +475,10 @@ class MaskApplier:
                                     bias.data.masked_fill_(b_ablate, 0)
                                 elif self.mode == "complement_sampled":
                                     n_active_b = int(u_m.sum().item())
+                                    n_eligible_b = int((~u_m).sum().item())
                                     b_ablate = _sample_random_binary_mask(
                                         tuple(bias.shape),
-                                        n_active_b,
+                                        min(n_active_b, n_eligible_b),
                                         bias.device,
                                         generator=gen,
                                         eligible_mask=~u_m,

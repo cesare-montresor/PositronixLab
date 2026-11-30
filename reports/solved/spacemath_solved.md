@@ -29,3 +29,4 @@
 | **#13 (Legacy, 2026-11-27)** | `SpaceMath.activations_to_scores` `LayerType.CONV` unpacked `(B, 1, k)` into `q, scores` | Computed per-kernel scores via `rank_kernels_by_activation_per_sample` and quantile threshold `q` (`spacemath.py:107-113`); xfail removed and passing. |
 | **#14 (Legacy, 2026-11-27)** | `SpaceMath.get_quantile_k_kernels_per_sample` indexed `sorted_indices` with unsorted mask positions | Filtered `sorted_indices[b]` via `selected_mask[b, order]` (`spacemath.py:258-263`); xfail removed and passing. |
 | **#16 (Legacy, 2026-11-27)** | `SpaceMath.distance` Euclidean pairwise `.squeeze()` collapsed `(1, N)` to `(N,)` | Removed `.squeeze()` (`spacemath.py:81`); xfail removed and passing. |
+| **v0.1.3 B4 (`torch.where`, 2026-11-30)** | `score_normalize_by_threshold` multiplied by mask (`inf * 0 = NaN`) | Switched to `torch.where(idxs_on, ..., zeros)` and `torch.where(idxs_off, ..., zeros)` (`scoring.py:20-22`). |
