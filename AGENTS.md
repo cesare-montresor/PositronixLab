@@ -1,5 +1,5 @@
 ## Keeping this file current
-Last synced: b414936
+Last synced: b9f1e6f
 
 At the start of every session:
 1. Find commits since the last sync: `git log --oneline <Last synced hash>..HEAD`
@@ -48,7 +48,7 @@ Split from a single monorepo into 4 sibling repos (plus SOTA reference symlinks 
   - `dataprovider/` — `DataConfig`, `DataReader`/`DataProvider`, `CompositionalDataProvider`, `DataProviderFactory`, `FastTensorLoader` (`fast_loader.py`), 16 concrete providers (incl. `ClassRemovalDataProvider`, `AddMul`, `TupleArithmetic`, `PermutedMnist`, `SCAN`, `Math`, `CVR`/`CVRSimCLR`/`SynEval`).
   - `tasks/` — Shared evaluation contract (`SubnetworkMask`, `MaskApplier`, `SubnetworkDiscoverer`, `RandomMaskDiscoverer`), PositronixLab's `AtlasDiscoverer`, `ModularityBenchmark` + `make_accuracy_fn`/`resolve_subtask_criterion` (`benchmarks.py`), and `compositionality/` (earlier prototype).
   - `baselines/` — External SOTA works organized by paper (`csordas/`, `lepori/` incl. pure-PyTorch `ContinuousSparsificationDiscoverer`, `neurosurgeon/`) + shared `ModelLoader` (`save`/`load_bundle`/`load`/`infer_kwargs`), `DataProviderLoader`, `CheckpointStore`/`BaselineArtifactLoader` (`artifacts.py`), `SOTAModel`, `CompositionalDataProvider`.
-  - `pipeline/` — `BaseConfig` (`config.py`, YAML/JSON + tuple & PEP 604 optional coercion), `Pipeline` ABC (wraps `parallelazy.PluginManager`), `PipelineConfig`/`V1`/`V2`.
+  - `pipeline/` — `BaseConfig` (`config.py`, YAML/JSON + tuple & PEP 604 optional coercion), `Pipeline` ABC (wraps `parallelazy.PluginManager`), `PipelineOptions` (`pipeline_options.py`, lazy), `PipelineConfig`/`V1`/`V2` (zero `parallelazy` dep).
   - `nas/` — Ax 1.3+ `Experiment`, `TrialConfig`, `TrialPipeline`.
   - `template/` — `TemplateBase`, `TemplateVariant`, `TemplateFactory`, dataset templates.
   - `stats/` — `Reducer` (`Last`/`Ema`/`Mean`/`Window`/`Displacement`), `Processor` (`Umap`/`Overall`), `DisplacementFilter`, `Stream`.
@@ -57,11 +57,11 @@ Split from a single monorepo into 4 sibling repos (plus SOTA reference symlinks 
 - `tests/` — Unit tests mirroring `positronixlab/` (`pytest.ini` sets `testpaths = tests`).
 - `docs/` — Per-module `*_SYSTEM.md` / `*_USAGE.md` docs, Ax guides, `components.md`, and media.
 - `examples/` — Standalone runnable CPU examples per module (incl. `examples/tasks/example_atlas_vs_sota.py`).
-- `reports/` — Per-module `*_analysis.md` audits (all 15 modules incl. `baselines_analysis.md`), `overall_analysis.md`, `xfail_analysis.md`, `SOTA_integration.md`, and `positronixlab_review_v0.1.3.md`.
+- `reports/` — Organized into `reports/open/` (remaining non-`xfail` issues across all 15 modules, `overall_analysis.md`, `SOTA_integration.md`, `positronixlab_review_v0.1.3.md`), `reports/solved/` (archived resolved issues), `reports/ruff/`, and `reports/typing/`.
 
 ## Key abstractions and invariants
 - **Decoupled space graph**: `ModularSpace`/`LayerSpace` never backprop into the main model. Activations are detached, mapped to `[-1, 1]` scores, and optimized per-layer with dedicated Adam optimizers on `positions: [num_cus, modular_space_size]`.
-- **Composable configs & lazy exports**: `pipeline/config.py:BaseConfig` underpins `DataConfig`, `TrainConfig`, `MetaModelConfig`, `LayerSpaceConfig`, and `TrialConfig`. `dataprovider/__init__.py`, `metamodel/__init__.py`, and `pipeline/__init__.py` use PEP 562 lazy `__getattr__` so standalone ML/SOTA imports never require `parallelazy`.
+- **Composable configs & lazy exports**: `pipeline/config.py:BaseConfig` underpins `DataConfig`, `TrainConfig`, `MetaModelConfig`, `LayerSpaceConfig`, and `TrialConfig`. `dataprovider`, `metamodel`, `modularobserver`, `modularspace`, `modularui`, `nas`, `pipeline`, and `template` use PEP 562 lazy `__getattr__` (and `if TYPE_CHECKING:` for `PipelineConfig`) so standalone ML/SOTA imports never require `parallelazy`, `ax-platform`, `dash`, or `torchsummary`.
 - **Unified baselines contract**: `positronixlab.baselines` (`ModelLoader`, `DataProviderLoader`, `csordas/`, `lepori/`, `neurosurgeon/`) and `positronixlab.tasks` (`SubnetworkMask`, `MaskApplier`, `AtlasDiscoverer`) allow apples-to-apples comparison of Atlas, NeuroSurgeon, and Csordás Gumbel-Sigmoid on identical models and datasets.
 - **NeuroSurgeon import quirk**: `libs/NeuroSurgeon` has an undeclared `torchmetrics` import in `Probing`; `baselines/neurosurgeon/adapter.py` automatically bypasses `Probing` so `Models` and `Masking` work without `torchmetrics`.
 - **Import side effects**: `spacemath/common.py` sets `torch.set_float32_matmul_precision('high')` and monkey-patches `torch.Tensor.{zclamp,zclamp_,spow,spow_}`. `spacemath/contrast.py` runs `torch.compile` (disable via `POSITRONIXLAB_COMPILE=0`, or set `TRITON_CACHE_DIR=/tmp/triton_cache TORCHINDUCTOR_CACHE_DIR=/tmp/torchinductor_cache` in read-only-home environments).
@@ -72,13 +72,14 @@ Split from a single monorepo into 4 sibling repos (plus SOTA reference symlinks 
 - Full test suite: `CUPY_CACHE_DIR=/tmp/cupy_cache TRITON_CACHE_DIR=/tmp/triton_cache TORCHINDUCTOR_CACHE_DIR=/tmp/torchinductor_cache .venv/bin/pytest -q` (runs all suites under `tests/`; `CUPY_CACHE_DIR` is needed in read-only-home sandboxes when `cuml`/`cupy` is installed; requires access to sibling `../parallelazy` and `libs/NeuroSurgeon` for full pass).
 - Baselines & Atlas tests only: `TRITON_CACHE_DIR=/tmp/triton_cache TORCHINDUCTOR_CACHE_DIR=/tmp/torchinductor_cache .venv/bin/pytest tests/baselines tests/tasks/test_masks_and_discoverers.py tests/tasks/test_atlas_discoverer.py tests/tasks/test_sota_benchmarks.py -v`.
 - Head-to-head Atlas vs SOTA CPU benchmark: `.venv/bin/python examples/tasks/example_atlas_vs_sota.py`.
+- Lint & type checks: `ruff check positronixlab tests`, `.venv/bin/mypy`, `.venv/bin/pyright` (all at 0 errors).
 - Archived pre-cleanup snapshot: git tag `archive/pre-cleanup`.
 
 ## Conventions and gotchas
 - Keep `drop_last=True` as the default across `DataProvider`/`DataReader` splits (`drop_last=False` causes partial-batch crashes downstream).
 - Keep typo in `modularspace/custertracker.py` (re-exported in `modularspace/__init__.py`) unless updating all callers.
 - `stats/common.py:_as_tensor()` may return a view over recycled IPC/cudagraph buffers; callers retaining values must `.clone()`.
-- Known remaining bugs (P1/P2) are cataloged in `reports/overall_analysis.md` and pinned via `@pytest.mark.xfail(strict=True)` in `tests/`.
+- All 92 original `xfail` bugs are resolved (0 `xfail`s in `tests/`); remaining non-`xfail` items are tracked under `reports/open/`.
 
 ## Do not touch
 - Non-code / generated / fixtures: `draft/`, `papers/`, `data/`, `positronixlab.egg-info/`, `.obsidian/`, `examples/modularui/dump/data.pickle`, `examples/tasks/compositionality/{all_vars.pkl,trained_model.pth}`.
