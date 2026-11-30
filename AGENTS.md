@@ -1,5 +1,5 @@
 ## Keeping this file current
-Last synced: 5491bf7
+Last synced: fc1c978
 
 At the start of every session:
 1. Find commits since the last sync: `git log --oneline <Last synced hash>..HEAD`
@@ -40,24 +40,25 @@ Split from a single monorepo into 4 sibling repos (plus SOTA reference symlinks 
 ## Directory map
 - `positronixlab/` — Pure library source code (no `tests/`, `docs/`, `examples/`, or `legacy/`):
   - `spacemath/` — Modular primitives (`scoring.py`, `contrast.py`, `weighting.py`, `losses.py`, `reducers.py`, `space_type.py`, `sigreg.py`), `SpaceMath`, and `common.py` (`torch.compile` wrappers, tensor helpers, `effective_rank`).
-  - `modularspace/` — `LayerSpace`, `LayerSpaceConfig`, `SpaceStep`, `presets.py`, `ModularSpace`, `ModularOverSpace`, and `custertracker.py` [sic].
+  - `modularspace/` — `LayerSpace`, `LayerSpaceConfig`, `SpaceStep`, `SpaceEarlyStopper` (`early_stopping.py`), `presets.py`, `ModularSpace`, `ModularOverSpace`, and `custertracker.py` [sic].
   - `modularobserver/` — `ModelMapper` (static + `TorchFunctionMode` dynamic graph tracing, Cytoscape export), `ModularObserver` (configurable `observable_types` / `target_layers` / `exclude_patterns`), `LayerObserver`, and `ActivationCache` (`activation_cache.py`, lazy-exported, no `parallelazy`).
   - `modularcluster/` — Adaptive FAISS K-Means (`ModularClusterKmeans`), streaming K-Means, `StreamingClusterTracker`.
   - `deeplearning/` — `TrainConfig`, `DeeplearningBase`, `DeeplearningTrain` (+ `EarlyStopping`), `DeeplearningEval`.
   - `metamodel/` — `MetaModelConfig`, `BaseModel`/`MetaModel`, `MetaCriterion`, `MetaTransform`.
   - `dataprovider/` — `DataConfig`, `DataReader`/`DataProvider`, `CompositionalDataProvider`, `DataProviderFactory`, `FastTensorLoader` (`fast_loader.py`), 16 concrete providers (incl. `ClassRemovalDataProvider`, `AddMul`, `TupleArithmetic`, `PermutedMnist`, `SCAN`, `Math`, `CVR`/`CVRSimCLR`/`SynEval`).
-  - `tasks/` — Shared evaluation contract (`SubnetworkMask`, `MaskApplier`, `SubnetworkDiscoverer`, `RandomMaskDiscoverer`), PositronixLab's `AtlasDiscoverer`, `ModularityBenchmark` + `make_accuracy_fn`/`resolve_subtask_criterion` (`benchmarks.py`), and `compositionality/` (earlier prototype).
+  - `tasks/` — Shared evaluation contract (`SubnetworkMask`, `MaskApplier`, `SubnetworkDiscoverer`, `RandomMaskDiscoverer`, `UntrainedModelBaseline`), PositronixLab's `AtlasDiscoverer`, `ModularityBenchmark` / `CompositionalAblationBenchmark` + structural metrics (`benchmarks.py`), `benchmark_cli.py`, and `compositionality/` (earlier prototype).
   - `baselines/` — External SOTA works organized by paper (`csordas/`, `lepori/` incl. pure-PyTorch `ContinuousSparsificationDiscoverer`, `neurosurgeon/`) + shared `ModelLoader` (`save`/`load_bundle`/`load`/`infer_kwargs`), `DataProviderLoader`, `CheckpointStore`/`BaselineArtifactLoader` (`artifacts.py`), `SOTAModel`, `CompositionalDataProvider`.
   - `pipeline/` — `BaseConfig` (`config.py`, YAML/JSON + tuple & PEP 604 optional coercion), `Pipeline` ABC (wraps `parallelazy.PluginManager`), `PipelineOptions` (`pipeline_options.py`, lazy), `PipelineConfig`/`V1`/`V2` (zero `parallelazy` dep).
   - `nas/` — Ax 1.3+ `Experiment`, `TrialConfig`, `TrialPipeline`.
-  - `template/` — `TemplateBase`, `TemplateVariant`, `TemplateFactory`, dataset templates.
+  - `template/` — `TemplateBase`, `TemplateVariant`, `TemplateFactory`, dataset templates, `TemplateAtlasV2` + SOTA templates (`template_sota.py`).
   - `stats/` — `Reducer` (`Last`/`Ema`/`Mean`/`Window`/`Displacement`), `Processor` (`Umap`/`Overall`), `DisplacementFilter`, `Stream`.
   - `modularui/` — Thread-safe Dash/Plotly/Cytoscape view store (`ModularUI`, `UILocks`, `layouts`, `docks`, `components`, `plots`).
-  - `utils/` — Misc helpers (`process_start_spawn`, `seed_everything`, `session_path`, `save_data`/`load_data`, `atomic_write_json`, `to_plain_python`).
+  - `utils/` — Misc helpers (`process_start_spawn`, `seed_everything`, `session_path`, `save_data`/`load_data`, `atomic_write_json`, `to_plain_python`) and `ResourceMonitor` (`telemetry.py`).
+- `.github/workflows/ci.yml` — CI running `ruff`, `mypy`, `pyright`, and `pytest`.
 - `tests/` — Unit tests mirroring `positronixlab/` (`pytest.ini` sets `testpaths = tests`).
 - `docs/` — Per-module `*_SYSTEM.md` / `*_USAGE.md` docs, Ax guides, `components.md`, and media.
 - `examples/` — Standalone runnable CPU examples per module (incl. `examples/tasks/example_atlas_vs_sota.py`).
-- `reports/` — Organized into `reports/open/` (remaining non-`xfail` issues across all 15 modules, `overall_analysis.md`, `SOTA_integration.md`, `positronixlab_review_v0.1.3.md`), `reports/solved/` (archived resolved issues), `reports/ruff/`, and `reports/typing/`.
+- `reports/` — `reports/open/` (remaining non-`xfail` issues, `overall_analysis.md`, `SOTA_integration.md`, `positronixlab_review_v0.1.3.md`) and `reports/solved/` (archived resolved issues).
 
 ## Key abstractions and invariants
 - **Decoupled space graph**: `ModularSpace`/`LayerSpace` never backprop into the main model. Activations are detached, mapped to `[-1, 1]` scores, and optimized per-layer with dedicated Adam optimizers on `positions: [num_cus, modular_space_size]`.
