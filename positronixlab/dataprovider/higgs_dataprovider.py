@@ -10,8 +10,6 @@ from pathlib import Path
 from typing import Any, Unpack, cast
 
 import numpy as np
-import pandas as pd
-import requests
 import torch
 from torch import nn
 from torch.utils.data import Dataset, Sampler, random_split
@@ -302,6 +300,8 @@ def _load_or_build_npy(root: str | Path) -> tuple[torch.Tensor, torch.Tensor]:
         if not processed_file.exists():
             _download(raw_file, processed_file)
 
+        import pandas as pd
+
         print(f"Converting {processed_file} -> {npy_file} (one-time)...")
         columns = ["label"] + [f"feature_{i}" for i in range(28)]
         df = pd.read_csv(processed_file, names=columns)
@@ -332,6 +332,8 @@ def _download(raw_file: Path, processed_file: Path) -> None:
 
     print(f"Downloading HIGGS dataset to {raw_file}...")
     print("Warning: this is ~2.8GB compressed, ~7.5GB uncompressed.")
+
+    import requests
 
     with requests.get(url, stream=True, timeout=60) as response:
         response.raise_for_status()

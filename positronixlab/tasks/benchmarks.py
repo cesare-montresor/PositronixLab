@@ -268,7 +268,7 @@ class ModularityBenchmark:
     ) -> None:
         self.eval_fn = eval_fn
         self.modes = tuple(modes)
-        self.bias_mode = bias_mode
+        self.bias_mode: BiasMode = bias_mode
         self.seed = seed
 
     def evaluate_mask(

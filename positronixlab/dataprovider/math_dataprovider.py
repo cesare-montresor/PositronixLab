@@ -21,7 +21,6 @@ from pathlib import Path
 from typing import Any, Literal
 
 import numpy as np
-import requests
 import torch
 import torch.nn.functional as F
 from torch import nn
@@ -343,6 +342,8 @@ def download_dm_math_file(
     tmp = dest.with_suffix(".txt.tmp")
 
     try:
+        import requests
+
         with requests.get(url, stream=True, timeout=timeout) as response:
             response.raise_for_status()
             total = int(response.headers.get("content-length", 0)) or None

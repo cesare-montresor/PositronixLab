@@ -63,28 +63,22 @@ def materialize_dataset_tensors(dataset: Dataset) -> tuple[torch.Tensor, torch.T
     if isinstance(dataset, Subset):
         base = dataset.dataset
         idxs = torch.as_tensor(dataset.indices, dtype=torch.long)
-        if (
-            hasattr(base, "x")
-            and hasattr(base, "y")
-            and isinstance(base.x, torch.Tensor)
-            and isinstance(base.y, torch.Tensor)
-        ):
+        base_x = getattr(base, "x", None)
+        base_y = getattr(base, "y", None)
+        if isinstance(base_x, torch.Tensor) and isinstance(base_y, torch.Tensor):
             if getattr(base, "transforms", None) is None:
-                return base.x[idxs].clone(), base.y[idxs].clone()
+                return base_x[idxs].clone(), base_y[idxs].clone()
             return None
         parent_xy = materialize_dataset_tensors(base)
         if parent_xy is not None:
             return parent_xy[0][idxs].clone(), parent_xy[1][idxs].clone()
 
     # 4. BaseTensorDataset (e.g. MNIST, PermutedMNIST, Iris, FashionMNIST)
-    if (
-        hasattr(dataset, "x")
-        and hasattr(dataset, "y")
-        and isinstance(dataset.x, torch.Tensor)
-        and isinstance(dataset.y, torch.Tensor)
-    ):
+    ds_x = getattr(dataset, "x", None)
+    ds_y = getattr(dataset, "y", None)
+    if isinstance(ds_x, torch.Tensor) and isinstance(ds_y, torch.Tensor):
         if getattr(dataset, "transforms", None) is None:
-            return dataset.x.clone(), dataset.y.clone()
+            return ds_x.clone(), ds_y.clone()
 
     return None
 

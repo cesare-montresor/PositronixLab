@@ -115,7 +115,7 @@ class ModularObserver:
         """Returns the LayerObserver for a given layer module."""
         return self.nodes_by_layer.get(layer, None)
     
-    def map(self, dummy_data: torch.Tensor | None = None, trace_samples: int = 1) -> dict[str, Any]:
+    def map(self, dummy_data: torch.Tensor | None = None, trace_samples: int = 1) -> ModelGraph:
         """
         Runs a traced forward pass to accurately construct edges and
         discover functional activations, then returns the ready Cytoscape dictionary.

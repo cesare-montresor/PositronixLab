@@ -45,8 +45,8 @@ def infer_layer_info(name: str, module: nn.Module) -> dict[str, Any]:
     elif isinstance(module, (nn.Conv1d, nn.Conv2d, nn.Conv3d)):
         out_units = int(module.out_channels)
         layer_type = "conv"
-    elif type(module).__name__ == "Conv1D" and getattr(module, "nf", None) is not None:
-        out_units = int(module.nf)
+    elif type(module).__name__ == "Conv1D" and isinstance((nf := getattr(module, "nf", None)), int):
+        out_units = nf
         layer_type = "linear"
     else:
         w = getattr(module, "weight", None)

@@ -19,7 +19,6 @@ from pathlib import Path
 from typing import Any, Literal, Unpack
 
 import numpy as np
-import requests
 import torch
 from torch import nn
 
@@ -173,6 +172,8 @@ def download_scan_file(
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.with_suffix(".txt.tmp")
     try:
+        import requests
+
         with requests.get(url, stream=True, timeout=timeout) as response:
             response.raise_for_status()
             with open(tmp, "wb") as f:

@@ -40,7 +40,7 @@ class WeightmaskCheck:
                     had_grad = False
 
                     for c in range(num_classes):
-                        mask = (y == c)
+                        mask = torch.eq(y, c)
                         if not mask.any():
                             continue
 

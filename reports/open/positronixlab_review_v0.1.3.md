@@ -39,7 +39,6 @@
 | ID | Location | Observation | Suggestion |
 | :--- | :--- | :--- | :--- |
 | **D2** | `tasks/atlas_discoverer.py:542-565` | `discover*` runs two forward passes (`fit_atlas` + `_collect_mean_unit_energy`) | Collect energy during fit pass when loader is identical |
-| **D3** | `modularcluster/modularcluster_kmeans.py:92-105, 233-235` | O(n²) CPU `distance_cache` for silhouette | Add `sample_size=` or threshold precompute |
 | **D4** | `modularcluster/modularcluster_kmeans.py:129` | Extra `kmeans.assign(x_np)` after `train` | Minor; note transfer cost if GPU-backed |
 | **D5** *(partial)* | `spacemath/common.py:82-106` | `POSITRONIXLAB_COMPILE=0` switch added, but still compiles on CPU by default | Skip `torch.compile` on CPU by default |
 
@@ -47,7 +46,6 @@
 
 ## 4. Open Packaging & Dependencies (E-series)
 
-- **E2 (remaining):** `pandas`/`requests` (`higgs_dataprovider.py`, `scan_dataprovider.py`, `math_dataprovider.py`) still listed as core dependencies in `pyproject.toml` (`torchsummary` is now lazy-imported in `metamodel.py` and `template/__init__.py` is lazy).
 - **E3 — `faiss-cpu` only:** Add optional `gpu` extra or document choice.
 - **E4 — `Requires-Python >=3.12`:** Verify whether 3.10/3.11 can be supported.
 - **E5 (remaining):** `baselines/lepori/models.py` (`transformers`) and `_cvr_gen/{shape,utils}.py` (`cv2`, `PIL`) still lack `[baselines]` install hints (`[nas]` and `[ui]` hints are now in place).

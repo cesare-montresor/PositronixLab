@@ -34,7 +34,8 @@ class ModularClusterKmeansStream:
         n_init: int = 1,
         device: torch.device | None = None,
         verbose: bool = False,
-        precompute_distances: bool = True
+        precompute_distances: bool = True,
+        silhouette_sample_size: int | None = None,
     ):
         """
         Args:
@@ -57,6 +58,7 @@ class ModularClusterKmeansStream:
         self.device = device or torch.device('cpu')
         self.verbose = verbose
         self.precompute_distances = precompute_distances
+        self.silhouette_sample_size = silhouette_sample_size
 
         self.centroids: torch.Tensor | None = None
         self.labels: torch.Tensor | None = None
@@ -104,10 +106,20 @@ class ModularClusterKmeansStream:
         if len(np.unique(labels_np)) < 2:
             return -1.0  # Silhouette score undefined when all samples fall into 1 cluster
 
-        if self.precompute_distances:
-            score = silhouette_score(self.distance_cache, labels_np, metric='precomputed')
+        if self.precompute_distances and self.distance_cache is not None:
+            score = silhouette_score(
+                self.distance_cache,
+                labels_np,
+                metric='precomputed',
+                sample_size=self.silhouette_sample_size,
+            )
         else:
-            score = silhouette_score(x.cpu().numpy(), labels_np, metric=self.metric)
+            score = silhouette_score(
+                x.cpu().numpy(),
+                labels_np,
+                metric=self.metric,
+                sample_size=self.silhouette_sample_size,
+            )
 
         return float(score)
 
@@ -254,7 +266,10 @@ class ModularClusterKmeansStream:
         self._effective_max_iter = max_iter_override if max_iter_override is not None else self.max_iter
 
         try:
-            if self.precompute_distances:
+            use_cache = self.precompute_distances and (
+                self.silhouette_sample_size is None or self.silhouette_sample_size >= n
+            )
+            if use_cache:
                 dists = self._distance(x, x)
                 self.distance_cache = dists.cpu().numpy()
 

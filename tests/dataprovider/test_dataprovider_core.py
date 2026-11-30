@@ -396,7 +396,9 @@ class TestOfflineConcreteProviders:
             urls.append(url)
             return _FakeResp()
 
-        monkeypatch.setattr(sp.requests, "get", _fake_get)
+        import requests
+
+        monkeypatch.setattr(requests, "get", _fake_get)
 
         p = csordas.scan(
             root=tmp_path,
@@ -827,7 +829,9 @@ class TestMathDataProviderAutoDownload:
             payload = extrap_txt if "/extrapolate/" in url else easy_txt
             return _FakeResponse(payload)
 
-        monkeypatch.setattr(mp.requests, "get", _fake_get)
+        import requests
+
+        monkeypatch.setattr(requests, "get", _fake_get)
 
         provider = csordas.deepmind_math(
             root=tmp_path,

@@ -30,3 +30,5 @@
 | **E1** | Packaging | 2026-11-27 | `README.md` | Converted relative links (`docs/`, `examples/`, `LICENSE`) to absolute GitHub URLs for PyPI and synced `[dev]` extra description with `pyproject.toml`. |
 | **E2 (partial)** | Packaging | 2026-11-27 | `metamodel/metamodel.py`, `template/__init__.py` | Lazy-imported `torchsummary` inside `MetaModel.print()`; upgraded `template/__init__.py` to PEP 562 lazy exports so `TemplateVariant` doesn't pull `ax-platform`. |
 | **E5 (partial)** | Packaging | 2026-11-27 | `nas/experiment.py`, `template/template_base.py`, `modularui/__init__.py` | Added friendly `ImportError("pip install 'positronixlab[<extra>]'")` hints for `[nas]` and `[ui]`. |
+| **D3** | Perf | 2026-11-30 | `modularcluster/{modularcluster_kmeans,modularcluster_kmeans_stream}.py` | Added optional `silhouette_sample_size: int \| None = None` forwarded to `silhouette_score` and skipped O(n²) `distance_cache` when subsampling. |
+| **E2 (complete)** | Packaging | 2026-11-30 | `dataprovider/{higgs,scan,math}_dataprovider.py` | Lazy-imported `pandas` and `requests` inside download/conversion helpers so standalone imports never pull them in. |

@@ -122,9 +122,9 @@ class TrialPipeline(Pipeline):
                     out[str(k)] = (float(mean_v), float(sem_v))
             elif isinstance(v, (int, float)):
                 out[str(k)] = float(v)
-            elif hasattr(v, "item") and callable(v.item):
+            elif callable(item_fn := getattr(v, "item", None)):
                 try:
-                    scalar = v.item()
+                    scalar = item_fn()
                     if not isinstance(scalar, bool) and isinstance(scalar, (int, float)):
                         out[str(k)] = float(scalar)
                 except (TypeError, ValueError):
