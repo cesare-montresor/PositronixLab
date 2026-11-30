@@ -1,96 +1,49 @@
 # PositronixLab Components
 
-## CORE
+High-level overview of the core subsystems in `positronixlab`. For detailed architecture and usage guides, see the per-module `*_SYSTEM.md` and `*_USAGE.md` documents under `docs/<module>/`.
 
-### ModularSpace
+## Core Atlas Pipeline
 
-ModularSpace is the core component of this project. It's an holografic version on the neural network, where each computation unit (CU, aka, neuron) now is projected into an high dimensional space. Via contrastive learning the CUs are organized in space in computational groups (CGs, aka, functional modules).
-This process happens during training, and it's independent of the architecture of the model ( currently supports FC, CNN ).
-ModularSpace attaches to a model, scans for compatible layers and register a forward_hook. During the forward pass, the hook pass the activations of the CUs to the ModularSpace. 
-The computational graph of ModularSpace is deteched from the main model.
-Ideally the hook should be as light as possible, to avoid hindering the training process. 
-At the moment, a separate thread on the main training process is used to transform activations into "scores" and then queued.
-On a separate process ModularSpace do all the heavy lifting, computing the loss to organize the CUs in space.
+### `modularobserver`
+Non-invasive observation of arbitrary PyTorch models (`nn.Linear`, `nn.Conv*d`, `nn.RNN`/`LSTM`/`GRU`, attention/projection layers):
+- `ModelMapper`: static + `TorchFunctionMode` dynamic computation-graph tracing and Cytoscape export.
+- `ModularObserver` & `LayerObserver`: configurable forward/backward hook registration without modifying the base model's gradient graph.
+- `ActivationCache`: disk-backed activation recording (`reduce_activation_2d`, `infer_layer_info`) for offline atlas training.
 
-#### ModularSpacePluginInterface
+### `spacemath` & `modularspace`
+Projects computation units (CUs — neurons, channels, or heads) into a decoupled embedding space where functional computational groups (CGs) emerge via contrastive learning:
+- `spacemath`: modular primitives for functional scoring (`[-1, 1]`), weighting, contrastive kernels (InfoNCE, SimCLR, margin), regularization/repulsion losses (global, cluster, SIGReg, VICReg), and `torch.compile`-accelerated kernels.
+- `modularspace`: `LayerSpace`, `LayerSpaceConfig`, `SpaceStep`, 8 presets (`PRESETS`), `SpaceEarlyStopper`, `ModularSpace`/`ModularOverSpace`, and `ClusterTracker` (`ClusterIdentityTracker`).
 
-ModularSpace attach to a model
+### `modularcluster`
+Adaptive clustering and identity tracking over CU embeddings:
+- `ModularClusterKmeans` & `ModularClusterKmeansStream`: FAISS-backed adaptive K-Means with silhouette-based `k` selection (supporting optional `silhouette_sample_size` subsampling).
+- `StreamingClusterTracker`: Hungarian-matched persistent cluster IDs across streaming updates.
 
-__Inputs__
-- activations:
-    - mandatory
-    - from: model forward hook
-    - shape: [batch_size, num_cu]
-    - dtype: float
+## Evaluation & SOTA Baselines
 
-- forward mask:
-    - optional (default: 1)
-    - from: function set_mask()
-    - shape: [batch_size, num_cu]
-    - dtype: bool
+### `tasks` & `baselines`
+Unified contract for discovering, applying, and benchmarking functional subnetworks:
+- `tasks`: `SubnetworkMask`, non-destructive `MaskApplier` (`zero`, `mean`, `resample`, `retain`, `inverse`), `AtlasDiscoverer`, `RandomMaskDiscoverer`, `UntrainedModelBaseline`, `ModularityBenchmark`, `CompositionalAblationBenchmark`, and `benchmark_cli`.
+- `baselines`: SOTA adapters, models, datasets, and discoverers for **Csordás et al.** (`CsordasGumbelDiscoverer`), **Lepori et al.** (`ContinuousSparsificationDiscoverer`), and **NeuroSurgeon** (`NeuroSurgeonDiscoverer`), plus `ModelLoader`, `DataProviderLoader`, and `CheckpointStore`/`BaselineArtifactLoader`.
 
-- module labels:
-    - optional (default: -1)
-    - from: function set_labels()
-    - shape: [num_cu]
-    - dtype: int
+## Models, Datasets & Training
 
-- 
+### `dataprovider`
+`DataConfig`, `DataProvider`, `CompositionalDataProvider`, `DataProviderFactory`, `FastTensorLoader`, and 16 built-in datasets (MNIST, Fashion-MNIST, CIFAR-10/100, Iris, Covertype, Higgs, Add/Mul, Tuple Arithmetic, Permuted MNIST, SCAN, DeepMind Math, Class Removal, CVR Odd-One-Out, CVR SimCLR, SynEval).
 
+### `metamodel` & `deeplearning`
+- `metamodel`: `MetaModelConfig`, `BaseModel`/`MetaModel` (FC, CNN, DeCNN, RNN builders), `MetaCriterion`/`MetaMetric`, and `MetaTransform`.
+- `deeplearning`: `TrainConfig`, `DeeplearningBase`, `DeeplearningTrain` (with `EarlyStopping` and phase-validated callbacks), and `DeeplearningEval`.
 
+## Experiments, Orchestration & Visualization
 
-__Outputs__
-- loss components:
-    - total
-    - layer
-    - center asymmetry
-    - alignment
-    - batch
+### `pipeline`, `template`, & `nas`
+- `pipeline`: `BaseConfig` (composable YAML/JSON dataclass configs), `PipelineConfig`/`V1`/`V2`, `PipelineOptions`, and `parallelazy`-backed `Pipeline` ABC.
+- `template`: `TemplateBase`, `TemplateVariant`, `TemplateFactory`, dataset templates, `TemplateAtlasV2`, and SOTA templates (`TemplateSotaAddMul`, `TemplateSotaCVR`, `TemplateSotaSynEval`).
+- `nas`: Ax 1.3+ multi-objective `Experiment` (with `max_consecutive_failures`), `TrialConfig`, and `TrialPipeline` (with `ResourceMonitor` telemetry).
 
-- scores
-- idx_on
-- idx_off
-- weights_on
-- weights_off
-- center_on
-- center_off
-
-
-#### ModularSpacePlugin
-
-It's an extension of 
-
-
-
-## EXPERIMENTS
-
-### ax.dev 
-- Run NAS experiments under different conditions.
-- For a MetaModelTemplate, it will first run N trials with "no variants" to initialize the BO prior. it's called"common".
-- Then it will run M trials for each variant and optimize the search space parameters.
-- The common phase can run as many trials in parallel as possible. They are all random picked.
-- Each individual variant, instead, has to be run sequentially, as it's using Byesian HyperOPT.
-- Multiple variants can be run in parallel.
-
-
-### MetaModelTemplate 
-- Define a NAS template for a given Experiment   
-- It has fixed parameters, like archiecture and dataset
-- It has a search space of parameters to be optimized
-- Currently it has a flat structure, using the name prefix to define the groups
-- It can be at least divided in 2 main groups
-    - Fixed parameters
-    - Search space parameters
-- Experiments supports also "variants". Each variant fix some otherwise searchable parameters.
-- Currently variants are simply named A, B, C, D. 
-
-
-### MetaModelConfig 
-- Define a specific configuration of a MetaModelTemplate, it's one trial of the experiment.
-- It's a flat dictionary of parameters 
-
-
-### MetaModel
-- MetaModel, ideally, should be able to produce any sort of model (FC, CNN, RNN, Transformer, etc )
-- It's a PyTorch model that is built using the MetaModelConfig.
-- Ideally the MetaModel can eneable or disable various settings, dimensions and features.
+### `stats`, `modularui`, & `utils`
+- `stats`: streaming `Reducer`s (`Last`, `Ema`, `Mean`, `Window`, `Displacement`), `DisplacementFilter`, `UmapProcessor`, `OverallProcessor`, and `Stream`.
+- `modularui`: thread-safe Dash/Plotly/Cytoscape live dashboard (`ModularUI`, `UILocks`, layouts, docks, components, plots).
+- `utils`: seeding, `session_path`, `save_data`/`load_data`, `atomic_write_json`, `to_plain_python`, `ResourceMonitor` telemetry, and tensor helpers.

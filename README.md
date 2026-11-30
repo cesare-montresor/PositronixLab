@@ -14,7 +14,7 @@ It builds a decoupled, vector-space **"brain atlas"** of a model's computation u
 
 * **Decoupled Modular Space (`modularspace`, `spacemath`)** — Maps detached layer activations to `[-1, 1]` functional scores and optimizes per-layer unit embeddings (`[num_cus, space_dim]`) via composable contrastive objectives (`SpaceStep`, presets, `torch.compile`-accelerated primitives) without backpropagating into the base model.
 * **Non-Invasive Model Observation (`modularobserver`)** — Static and dynamic (`TorchFunctionMode`) computation-graph tracing (`ModelMapper`) with configurable hook registration (`ModularObserver`, `LayerObserver`) and Cytoscape graph export.
-* **Adaptive Clustering & Identity Tracking (`modularcluster`)** — FAISS-backed adaptive K-Means, streaming clustering, and persistent cluster identity tracking (`ClusterIdentityTracker`, `StreamingClusterTracker`) across training epochs.
+* **Adaptive Clustering & Identity Tracking (`modularcluster`, `modularspace`)** — FAISS-backed adaptive K-Means, streaming clustering, and persistent cluster identity tracking (`ClusterIdentityTracker`, `StreamingClusterTracker`) across training epochs.
 * **Unified Subnetwork Evaluation Contract (`tasks`)** — Canonical `SubnetworkMask`, non-destructive `MaskApplier` (zero, mean, resample, retain, and inverse ablation modes), `AtlasDiscoverer`, and `ModularityBenchmark` for apples-to-apples comparisons.
 * **SOTA Baselines Included (`baselines`)** — Unified `ModelLoader`, `DataProviderLoader`, and discoverers for **Csordás et al.** (Gumbel-Sigmoid weight masking, Add/Mul, Tuple Arithmetic, Permuted MNIST), **Lepori et al.** (CVR / SynEval odd-one-out), and **NeuroSurgeon** (continuous sparsification, hard concrete, magnitude pruning).
 * **Multi-Objective NAS & Live Visualization (`nas`, `modularui`, `stats`)** — Ax 1.3+ multi-objective experiment orchestration, streaming UMAP/EMA reducers, and a thread-safe Dash/Plotly/Cytoscape dashboard.
@@ -131,8 +131,10 @@ See [examples/tasks/example_atlas_vs_sota.py](https://github.com/cesare-montreso
 | `positronixlab.metamodel` | `MetaModel`, `MetaModelConfig`, `MetaCriterion`, and `MetaTransform` |
 | `positronixlab.pipeline` | `BaseConfig` (composable YAML/JSON dataclass configs) and `parallelazy`-backed `Pipeline` |
 | `positronixlab.nas` | Ax 1.3+ `Experiment`, `TrialConfig`, and `TrialPipeline` |
+| `positronixlab.template` | Experiment templates (`TemplateBase`, `TemplateVariant`, `TemplateFactory`, `TemplateAtlasV2`, SOTA templates) |
 | `positronixlab.stats` | Streaming `Reducer`s (`Ema`, `Window`, `Displacement`), `DisplacementFilter`, and `UmapProcessor` |
 | `positronixlab.modularui` | Thread-safe Dash/Plotly/Cytoscape live visualization components and layouts |
+| `positronixlab.utils` | Seeding, I/O (`save_data`/`load_data`, `atomic_write_json`), `ResourceMonitor` telemetry, and tensor helpers |
 
 ---
 

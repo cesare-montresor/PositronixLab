@@ -28,34 +28,43 @@ Foundational fluent builder for Ax 1.3 search spaces:
 - `to_parameter_configs()` — converts `self.params` into `List[Union[RangeParameterConfig, ChoiceParameterConfig, DerivedParameterConfig]]`.
 - `get_constraints()` — returns a copy of `self.constraints`.
 - `to_dict()` / `from_dict(data)` — dictionary serialization.
-- `save(filepath=None)` / `load(filepath)` — YAML serialization (default path: `configs/template_<name>.yaml`).
+- `save(filepath=None)` / `load(filepath)` — safe YAML serialization via `to_plain_python` + `yaml.safe_dump` / `yaml.safe_load` (default path: `configs/template_<name>.yaml`).
 
-### 2. Template Inheritance Hierarchy (`template_base.py`)
+### 2. Template Inheritance Hierarchy (`template_base.py` & `template_sota.py`)
 
 ```
 TemplateBase
-└── TemplateDL          # Core DL training, input/output MetaModel hierarchy, dataset & task defaults
-    └── TemplateAtlas   # Modularity flags + V1 ModularSpace hyperparameters & loss weights
-        ├── TemplateFC  # model_type="fc"
-        └── TemplateCNN # model_type="cnn", cnn_kernel_size, modular_cnn_locality
+├── TemplateDL                # Core DL training, input/output MetaModel hierarchy, dataset & task defaults
+│   └── TemplateAtlas         # Modularity flags + V1 ModularSpace hyperparameters & loss weights
+│       ├── TemplateFC        # model_type="fc"
+│       └── TemplateCNN       # model_type="cnn", cnn_kernel_size, modular_cnn_locality
+└── TemplateAtlasV2           # V2 LayerSpaceConfig + Phase 2 HPO knobs (template_sota.py)
+    ├── TemplateSotaAddMul    # Csordas add_mul MLP benchmark
+    ├── TemplateSotaCVR       # Lepori CVR ResNet-50 vision benchmark
+    └── TemplateSotaSynEval   # Lepori SynEval BERT NLP benchmark
 ```
 
-### 3. Dataset-Specific Templates
+### 3. Dataset-Specific & SOTA Templates
 
 | Class | File | Base | `dataset_name` | `input_data_shape` | `output_data_shape` | `nas_min_acc` |
 | :--- | :--- | :--- | :--- | :---: | :---: | :---: |
 | `TemplateMnistFC` | `template_mnist.py` | `TemplateFC` | `'mnist'` | `784` | `10` | `0.95` |
 | `TemplateMnistCNN` | `template_mnist.py` | `TemplateCNN` | `'mnist'` | `28` | `10` | `0.95` |
-| `TemplateFMnistFC` | `template_fmnist.py` | `TemplateFC` | `'fmnist'`* | `784` | `10` | `0.85` |
-| `TemplateFMnistCNN` | `template_fmnist.py` | `TemplateCNN` | `'fmnist'`* | `28` | `10` | `0.95`* |
+| `TemplateFMnistFC` | `template_fmnist.py` | `TemplateFC` | `'fashion_mnist'` | `784` | `10` | `0.85` |
+| `TemplateFMnistCNN` | `template_fmnist.py` | `TemplateCNN` | `'fashion_mnist'` | `28` | `10` | `0.85` |
 | `TemplateCovertype` | `template_covertype.py` | `TemplateFC` | `'covertype'` | `54` | `7` | `0.70` |
 | `TemplateHiggs` | `template_higgs.py` | `TemplateFC` | `'higgs'` | `28` | `2` | `0.70` |
 
-*\*Note: `'fmnist'` is supported as a `DataProviderFactory` alias for `FashionMnistDataProvider`; `TemplateFMnistCNN` currently inherits `nas_min_acc=0.95` from `TemplateDL` instead of `0.85` (see [`reports/template_analysis.md`](file:///home/cesare/Projects/PositronixLab/reports/template_analysis.md)).*
+**V2 Atlas & SOTA Modularity HPO Templates (`template_sota.py`):**
+
+- **`TemplateAtlasV2`**: Ax 1.3+ search space mirroring V2 `LayerSpaceConfig` (geometry, scoring, reducer, weighting, contrast, loss weights, SIGReg/VICReg knobs) plus Phase 2 HPO extensions (`modular_space_dim_rule`, `modular_space_project_sphere`, `modular_space_lr_schedule`, `modular_space_early_stop`).
+- **`TemplateSotaAddMul(TemplateAtlasV2)`**: `dataset_name='csordas:add_mul'`, `model_arch='csordas:mlp'`, `modular_space_reducer='linear'`, `nas_objective='atlas_selectivity, -atlas_unit_sparsity'`.
+- **`TemplateSotaCVR(TemplateAtlasV2)`**: `dataset_name='lepori:cvr'`, `model_arch='lepori:cvr_resnet50'`, `modular_space_reducer` choice in `['conv_l2', 'conv_locality', 'conv_max']`, `nas_objective='atlas_selectivity, -atlas_unit_sparsity'`.
+- **`TemplateSotaSynEval(TemplateAtlasV2)`**: `dataset_name='lepori:syneval'`, `model_arch='lepori:syneval_bert'`, `modular_space_reducer` choice in `['seq_cls', 'seq_mean', 'seq_max', 'seq_energy']`, `nas_objective='atlas_selectivity, -atlas_unit_sparsity'`.
 
 ### 4. `TemplateFactory` & `TemplateVariantFactory` (`template_factory.py`)
 
-- `TemplateFactory.EXPERIMENTS`: maps `'covertype'`, `'higgs'`, `'mnist_fc'`, `'mnist_cnn'`, `'fmnist_fc'`, `'fmnist_cnn'` to their template classes.
+- `TemplateFactory.EXPERIMENTS`: maps `'covertype'`, `'higgs'`, `'mnist_fc'`, `'mnist_cnn'`, `'fmnist_fc'`, `'fmnist_cnn'`, `'sota_add_mul'`, `'sota_cvr'`, and `'sota_syneval'` to their template classes.
 - `TemplateFactory.FromName(experiment, name=None) -> TemplateBase`: instantiates a registered template (raises `ValueError` for unknown keys).
 - `TemplateFactory.AddTemplate(experiment, template_cls)`: registers a custom template class at runtime.
 - `TemplateVariantFactory.create_standard_modularity_variants(base_name="variant") -> TemplateVariantList`: creates the canonical 4-variant ablation matrix:
@@ -67,8 +76,8 @@ TemplateBase
 ### 5. `TemplateVariant` & `TemplateVariantList` (`template_variant.py`)
 
 - `TemplateVariant(name, fixed_features=None, description="")`: represents an ablation variant fixing a subset of tunable parameters.
-  - `validate(template)` — verifies every key in `fixed_features` exists in `template.params`.
-  - `get_fixed_features()` — returns a shallow copy of `fixed_features`.
+  - `validate(template)` — verifies `template` exposes `.params` (`TypeError` otherwise), checks every key in `fixed_features` exists in `template.params`, rejects `"derived"` parameters, validates `"choice"` values against `spec["values"]`, and validates `"range"` values against `spec["bounds"]`.
+  - `get_fixed_features()` — returns a deep copy (`copy.deepcopy`) of `fixed_features`.
   - `matches_trial_parameters(parameters)` — checks whether an evaluated parameter dict matches the variant's fixed features.
   - `to_dict()` / `from_dict(data)` — dictionary serialization.
 - `TemplateVariantList`: ordered registry of `TemplateVariant` objects (`add_variant`, `get_variant`, `list_variants`, `items`, `values`, `validate_all`, `to_dict`, `from_dict`, `__len__`, `__iter__`).
@@ -89,8 +98,9 @@ In the refactored `positronixlab/nas` workflow:
 
 ```
 positronixlab/template/
-├── __init__.py               # Public exports
+├── __init__.py               # PEP 562 lazy __getattr__ exporting 20 public symbols
 ├── template_base.py          # ParameterType, TemplateBase, TemplateDL/Atlas/CNN/FC
+├── template_sota.py          # TemplateAtlasV2, TemplateSotaAddMul, TemplateSotaCVR, TemplateSotaSynEval
 ├── template_variant.py       # TemplateVariant, TemplateVariantList
 ├── template_factory.py       # TemplateFactory, TemplateVariantFactory
 ├── template_mnist.py         # TemplateMnistFC, TemplateMnistCNN
@@ -99,14 +109,20 @@ positronixlab/template/
 └── template_higgs.py         # TemplateHiggs
 
 # Companion top-level directories:
-# docs/template/{CONFIG_SYSTEM.md,CONFIG_USAGE.md}
+# docs/template/{TEMPLATE_SYSTEM.md,TEMPLATE_USAGE.md}
 # examples/template/example_template.py
 # tests/template/test_template.py
-# reports/template_analysis.md
+# reports/open/template_analysis.md
 ```
+
+### Lazy Package Exports (`__init__.py`)
+
+`positronixlab/template/__init__.py` uses PEP 562 lazy `__getattr__` to export all 20 public symbols (`ParameterType`, `TemplateAtlas`, `TemplateAtlasV2`, `TemplateBase`, `TemplateCNN`, `TemplateCovertype`, `TemplateDL`, `TemplateFC`, `TemplateFMnistCNN`, `TemplateFMnistFC`, `TemplateFactory`, `TemplateHiggs`, `TemplateMnistCNN`, `TemplateMnistFC`, `TemplateSotaAddMul`, `TemplateSotaCVR`, `TemplateSotaSynEval`, `TemplateVariant`, `TemplateVariantFactory`, `TemplateVariantList`), avoiding eager `ax-platform` imports until a template class is accessed.
 
 ## Dependencies
 
-- `ax-platform` (`>=1.3`, specifically `ax.api.configs`)
+- `ax-platform` (`>=1.3`, specifically `ax.api.configs`; install via `pip install 'positronixlab[nas]'`)
 - `PyYAML` (`yaml`)
 - Python standard library (`copy`, `enum`, `os`, `typing`)
+
+See [`reports/open/template_analysis.md`](file:///home/cesare/Projects/PositronixLab/reports/open/template_analysis.md) for historical audit notes.

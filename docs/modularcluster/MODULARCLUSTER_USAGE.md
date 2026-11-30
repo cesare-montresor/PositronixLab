@@ -2,7 +2,7 @@
 
 Practical recipes for `ModularClusterKmeans`, `ModularClusterKmeansStream`, and `StreamingClusterTracker`.
 
-> For a runnable end-to-end script, see [example_modularcluster.py](../../examples/modularcluster/example_modularcluster.py).
+> All three classes can be imported directly from `positronixlab.modularcluster`. For a runnable end-to-end script, see [example_modularcluster.py](../../examples/modularcluster/example_modularcluster.py).
 
 ---
 
@@ -138,6 +138,7 @@ def on_positions(layer_id: str, positions: np.ndarray):
 ---
 
 ## Tips
-- Use `precompute_distances=False` if `N` is large (e.g. `N > 5000`) to avoid allocating an `(N, N)` distance matrix.
+- Use `precompute_distances=False` or set `silhouette_sample_size` (e.g. `silhouette_sample_size=2000`) when `N` is large to avoid allocating an `(N, N)` distance matrix and speed up silhouette scoring.
+- `StreamingClusterTracker.update(positions)` accepts either a NumPy array or a `torch.Tensor`.
 - Keep `k_min` and `k_max` tight when you know the expected cluster-count range to speed up silhouette search.
-- See [`reports/modularcluster_analysis.md`](file:///home/cesare/Projects/PositronixLab/reports/modularcluster_analysis.md) for module review notes.
+- See [`reports/open/modularcluster_analysis.md`](file:///home/cesare/Projects/PositronixLab/reports/open/modularcluster_analysis.md) for module review notes.

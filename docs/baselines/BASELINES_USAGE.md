@@ -106,9 +106,9 @@ print("Csordás sparsity:", csordas_mask.sparsity(), "NS sparsity:", ns_mask.spa
 print("Cross-method IoU:", csordas_mask.iou(ns_mask))
 ```
 
-### Portable Baseline Checkpoints & Artifacts (`CheckpointStore` / `BaselineArtifactLoader`)
+### Portable Baseline Checkpoints & Artifacts (`CheckpointStore` / `BaselineArtifact` / `BaselineArtifactLoader`)
 
-`CheckpointStore` manages crash-safe, multiprocess-safe stage/subtask checkpoints and writes relative paths into `checkpoint_state.json` and `baseline_manifest.json` so artifact directories can be moved freely:
+`CheckpointStore` manages crash-safe, multiprocess-safe stage/subtask checkpoints and writes relative paths into `checkpoint_state.json` and `baseline_manifest.json` so artifact directories can be moved freely. `BaselineArtifactLoader.load()` returns a `BaselineArtifact` exposing `load_model()`, `load_masks()`, `load_all_masks()`, `available_methods()`, and manifest properties:
 
 ```python
 from positronixlab.baselines import BaselineArtifactLoader, CheckpointStore
@@ -117,7 +117,7 @@ store = CheckpointStore("/data/baselines/run_01")
 # ... save model bundle + subtask masks, then write canonical manifest ...
 store.write_manifest(config_dict={"dataset_name": "csordas:add_mul"}, subtasks=["add", "mul"])
 
-# Load directly or relative to a parametrized root_dir
+# Load directly or relative to a parametrized root_dir -> BaselineArtifact
 artifact = BaselineArtifactLoader.load("run_01", root_dir="/data/baselines")
 model, info = artifact.load_model(device="cpu")
 all_masks = artifact.load_all_masks()

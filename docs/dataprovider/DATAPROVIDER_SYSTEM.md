@@ -27,8 +27,8 @@ A modular dataset loading and batching system built on PyTorch `Dataset` and `Da
 │ Vision Providers│      │ Tabular Providers│      │ Seq / Composit.  │
 │ MNIST, FMNIST,  │      │ Iris, Covertype, │      │ SCAN, Math,      │
 │ CIFAR-10/100,   │      │ HIGGS (memmap)   │      │ AddMul, TupleAr.,│
-│ PermutedMNIST,  │      │                  │      │ OddOneOut (x3)   │
-│ ClassRemoval    │      │                  │      │                  │
+│ PermutedMNIST,  │      │                  │      │ OddOneOut (x2),  │
+│ ClassRemoval    │      │                  │      │ CVRSimCLR        │
 └────────┬────────┘      └────────┬─────────┘      └────────┬─────────┘
          └────────────────────────┼─────────────────────────┘
                                   ▼
@@ -55,7 +55,7 @@ A modular dataset loading and batching system built on PyTorch `Dataset` and `Da
 
 ### `DataConfig` (`positronixlab/dataprovider/config.py`)
 
-Composable dataclass inheriting from `positronixlab.pipeline.config.BaseConfig` (zero `parallelazy` dependency). Also defines `DatasetName` (`Literal` of 28 canonical dataset keys).
+Composable dataclass inheriting from `positronixlab.pipeline.config.BaseConfig` (zero `parallelazy` dependency). Also defines `DatasetName` (`Literal` of 31 canonical dataset keys).
 
 | Field | Type | Default | Description |
 |---|---|---|---|
@@ -103,11 +103,17 @@ Supports `to_dict()`, `from_dict()`, `with_updates()`, `signature()`, and JSON/Y
 - `DataProviderFactory.create(dataset_name, *, flatten=False, **kwargs) -> DataProvider`: Direct name-based instantiation.
 - `DataProviderFactory.from_config(config, split=None, num_workers=None, indexed_dataset=None, **extra_kwargs) -> DataProvider`: Works with both `DataConfig` and `PipelineConfig` (sets `flatten=True` when `config.flatten` or `config.model_type == 'fc'`; preserves provider `default_split` when `split=None`).
 
+### Device-Resident Fast Batching (`positronixlab/dataprovider/fast_loader.py`)
+
+- **`materialize_dataset_tensors(dataset) -> tuple[Tensor, Tensor] | None`**: Fast vectorized `(X, Y)` extraction for `AddMulDataset`, `TupleArithmeticDataset`, `BaseTensorDataset`, and `Subset` wrappers when no per-sample transforms are attached.
+- **`FastTensorLoader(x, y, batch_size, shuffle=True, device=None, max_steps=None, subtask=None)`**: In-memory, device-resident batch iterator eliminating PyTorch `DataLoader` Python/IPC overhead.
+- **`make_fast_loader(dataloader, *, device, batch_size, shuffle, preload_to_device=True, max_preload_mb=512.0, max_steps=None, subtask=None) -> Iterable`**: Returns a `FastTensorLoader` when the dataset fits within `max_preload_mb`, otherwise falls back to `dataloader` unchanged.
+
 ---
 
 ## Supported Datasets
 
-All 15 concrete providers and their dataset classes are lazily exported from `positronixlab.dataprovider`:
+All 16 concrete providers and their dataset classes are lazily exported from `positronixlab.dataprovider`:
 
 | Factory Key / Aliases | Provider Class | Input Shape | Classes | Default Split | Data Source |
 |---|---|---|---|---|---|
@@ -121,10 +127,11 @@ All 15 concrete providers and their dataset classes are lazily exported from `po
 | `'covertype'` | `CovertypeDataProvider` | `(54,)` | 7 | `(0.7, 0.15, 0.15)` | `sklearn.datasets.fetch_covtype` |
 | `'higgs'` | `HIGGSDataProvider` | `(28,)` | 2 | `(0.7, 0.15, 0.15)` | Memmapped `<root>/HIGGS.npy` (UCI) |
 | `'scan'`, `'csordas:scan'` | `SCANDataProvider` | `(16,)` | 10 (action vocab) | `(0.7, 0.3)` + test | GitHub `brendenlake/SCAN` auto-download → `<root>/scan/{raw,cache}/` (or legacy `<root>/scan/{train,test}.pt`) |
-| `'deepmind_math'` | `MathDataProvider` | `(160,)` | 99 (char vocab) | `(0.7, 0.3)` + eval | HF `cesare-montresor/DeepMind-Mathematics-Dataset` auto-download → `<root>/math/{raw,cache}/` (or legacy `<root>/math/{train,test}.pt`) |
+| `'deepmind_math'`, `'csordas:deepmind_math'` | `MathDataProvider` | `(160,)` | 99 (char vocab) | `(0.7, 0.3)` + eval | HF `cesare-montresor/DeepMind-Mathematics-Dataset` auto-download → `<root>/math/{raw,cache}/` (or legacy `<root>/math/{train,test}.pt`; `CompositionalDataProvider`) |
 | `'addmul'`, `'csordas:add_mul'` | `AddMulDataProvider` | Compositional | Task-dep. | `(0.7, 0.3)` + test | Synthetic Add/Mul arithmetic (`CompositionalDataProvider`) |
 | `'tuple_arithmetic'`, `'csordas:tuple_arithmetic'` | `TupleArithmeticDataProvider` | Compositional | Task-dep. | `(0.7, 0.3)` + test | Synthetic tuple arithmetic (`CompositionalDataProvider`) |
 | `'cvr_odd_one_out'`, `'lepori:cvr_*'` | `CVROddOneOutDataProvider` | `(4, 3, H, W)` | 4 | Compositional | Procedural CVR Odd-One-Out (`inside_contact`, `inside_count`, `contact_count`) |
+| `'cvr_simclr'`, `'lepori:cvr_simclr'` | `CVRSimCLRDataProvider` (`cvr_simclr_dataprovider.py`) | `(n_views, 2, 3, H, W)` | 3 (base tasks) | Train / Val | Lepori CVR SimCLR self-supervised contrastive pretraining (tasks 103, 109, 115; `SimCLRLoss`) |
 | `'syneval_odd_one_out'`, `'lepori:syneval_*'` | `SynevalOddOneOutDataProvider` | `(2, 4, max_len)` | 4 | Compositional | SynEval Odd-One-Out (`sv_{singular,plural}`, `pro_ant_{singular,plural}`) |
 
 ---
@@ -141,4 +148,4 @@ All 15 concrete providers and their dataset classes are lazily exported from `po
 ## Operational Notes
 
 - Small validation/test splits (`len(split) < batch_size`) yield zero batches when `drop_last=True`; pass `drop_last=False` or use `provider.get_loader("val", drop_last=False)`.
-- See [`reports/dataprovider_analysis.md`](file:///home/cesare/Projects/PositronixLab/reports/dataprovider_analysis.md) for historical audit notes.
+- See [`reports/open/dataprovider_analysis.md`](file:///home/cesare/Projects/PositronixLab/reports/open/dataprovider_analysis.md) for historical audit notes.

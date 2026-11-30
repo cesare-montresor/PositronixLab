@@ -80,7 +80,7 @@ best_cfg, predictions, trial_idx = best[0]
 
 ## 4. Production Runs with `TrialPipeline` (`parallelazy`)
 
-Subclass `TrialPipeline` to launch multi-process `parallelazy` plugins for each trial. `TrialPipeline` automatically binds `PluginManager.work_dir` to `config.trial_dir` so plugin logs land under `trials/trial_NNN/logs/`.
+Subclass `TrialPipeline` to launch multi-process `parallelazy` plugins for each trial. `TrialPipeline` automatically binds `PluginManager.work_dir` to `config.trial_dir` so plugin logs land under `trials/trial_NNN/logs/`, and wraps `execute()` in `ResourceMonitor` to record `trial_duration_sec`, `trial_peak_rss_mb`, and `trial_peak_vram_mb` in `result.metadata` (also aggregating per-worker peaks if workers publish `env["telemetry"]` or `env["worker_telemetry"]`).
 
 ```python
 from typing import Any, Dict
@@ -156,11 +156,12 @@ attached = new_exp.warm_start_from(
 new_exp.run(n_trials=attached + 10)
 ```
 
-## 7. Parallelism & OOM Handling
+## 7. Parallelism, Failure Guards & OOM Handling
 
-- `parallel_init` controls batch concurrency during Sobol initialization; `parallel_bo` controls concurrency during Bayesian optimization.
+- `parallel_init` controls batch concurrency during Sobol initialization; `parallel_bo` controls concurrency during Bayesian optimization. If `initialization_budget` is `None` and `parallel_init > 1`, `Experiment` automatically sets `initialization_budget = max(5, parallel_init)`.
 - `gpu_ids=[0, 1]` caps parallel concurrency to `len(gpu_ids)` and assigns `cfg.gpu_id` (and `cfg.device = f"cuda:{gpu_id}"` if `device` is unset).
 - If a trial raises a CUDA OOM error (matched by `is_oom_error()`), it is deferred out of the parallel batch and retried solo (`concurrency=1`) with `torch.cuda.empty_cache()` and `oom_backoff_sec` sleep between retries. If retries are exhausted, the trial is marked `ABANDONED` (`oom_final_status="abandoned"`).
+- `max_consecutive_failures=10` (default) aborts `run()` with a `RuntimeError` if 10 or more consecutive trials fail across batches without any trial completing, preventing runaway failure loops (set `max_consecutive_failures=None` to disable).
 
 ## 8. Running the Example
 

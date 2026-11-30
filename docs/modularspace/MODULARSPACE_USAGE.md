@@ -52,9 +52,39 @@ space = LayerSpace(
 )
 ```
 
-> **Note:** At least one enabled loss term must produce a gradient-bearing scalar (for example, `loss_global > 0.0` or `loss_sigreg > 0.0` with `sigreg_target="positions"`). Calling `process_scores()` with all effective loss terms disabled raises a `RuntimeError` during `loss.backward()`.
+If all effective loss terms are disabled (so `loss.requires_grad` is `False`), `process_scores()` safely skips the backward/optimizer step.
 
-## 3. Convolutional Layers & Dynamic `unit_mask`
+## 3. Epoch Lifecycle: LR Scheduling, Warmup & Early Stopping
+
+Call `space.on_epoch_end(epoch, silhouettes=..., losses=...)` after each space epoch to step per-layer LR schedulers, feed cluster silhouette scores into the cluster quality gate, and run collapse/convergence early stopping (`SpaceEarlyStopper`):
+
+```python
+cfg = LayerSpaceConfig.from_dict(
+    get_preset(
+        "simclr_vicreg",
+        space_epochs=10,
+        modular_space_lr_schedule="cosine",
+        modular_space_cluster_warmup_epochs=2,
+        modular_space_cluster_min_silhouette=0.15,
+        modular_space_early_stop=True,
+        modular_space_early_stop_patience=2,
+        modular_space_early_stop_min_erank=1.5,
+    )
+)
+space = LayerSpace(cfg, observed_layers, device=torch.device("cpu"))
+
+for epoch in range(cfg.space_epochs):
+    losses, positions, _ = space.process_activations("fc1", torch.randn(16, 32))
+    decisions = space.on_epoch_end(epoch, silhouettes={"fc1": 0.25})
+    if decisions["fc1"].should_stop:
+        break
+
+print(space.early_stopper.summary())
+```
+
+You can also use `SpaceEarlyStopper` and `SpaceEarlyStopConfig` directly in custom loops via `positronixlab.modularspace`.
+
+## 4. Convolutional Layers & Dynamic `unit_mask`
 
 For 4D conv feature maps `(B, C, H, W)`, set `layer_type="conv"` and choose a conv reducer (e.g. `"conv_l2"`):
 
@@ -70,7 +100,7 @@ unit_mask[:12] = 1.0  # mask out inactive unit slots
 losses, positions, _ = space.process_activations("conv1", torch.randn(8, 16, 5, 5), unit_mask=unit_mask)
 ```
 
-## 4. Using `SpaceStep` Standalone
+## 5. Using `SpaceStep` Standalone
 
 `SpaceStep` is stateless and can be reused on custom unit tensors (e.g., an overspace of clusters):
 
@@ -86,14 +116,14 @@ loss, metrics = step.compute_loss(positions, scores)
 loss.backward()
 ```
 
-## 5. Tracking Cluster Identities (`ClusterTracker` & `ModularOverSpace`)
+## 6. Tracking Cluster Identities (`ClusterTracker` & `ModularOverSpace`)
 
 ```python
 import torch
 from positronixlab.modularspace import ClusterTracker, LayerSpaceConfig, ModularOverSpace
 
 # Single-layer tracker
-tracker = ClusterTracker(d_out=2, seed=7)
+tracker = ClusterTracker(d_out=2, seed=7, max_history=100)
 labels_t0 = torch.tensor([0, 0, 1, 1])
 centroids_t0 = torch.tensor([[0.0, 0.0], [3.0, 3.0]])
 state0, events0 = tracker.step(labels_t0, centroids_t0)
@@ -109,9 +139,9 @@ state, events = overspace.update("fc1", labels_t0, centroids_t0)
 outer_coords = overspace.get_positions("fc1")  # shape: (K, 4)
 ```
 
-## 6. Legacy `ModularSpace` (V1)
+## 7. Legacy `ModularSpace` (V1)
 
-`ModularSpace` is lazy-loaded from `positronixlab.modularspace`. Until the `get_space()` `None`-check bug is fixed, pass `stats_enabled=True` and a `PipelineConfigV1`-compatible config:
+`ModularSpace` is lazy-loaded from `positronixlab.modularspace` and accepts a `PipelineConfigV1`-compatible config:
 
 ```python
 from positronixlab.modularspace import ModularSpace
@@ -126,7 +156,7 @@ space = ModularSpace(
 losses, positions, stats = space.process_activations("fc1", torch.randn(8, 16))
 ```
 
-## 7. Running Tests & Examples on CPU
+## 8. Running Tests & Examples on CPU
 
 `spacemath.contrast` uses `torch.compile`. In environments with a read-only home directory, set writable cache directories:
 

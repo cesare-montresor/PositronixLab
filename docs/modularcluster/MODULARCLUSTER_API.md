@@ -2,7 +2,7 @@
 
 API documentation for `ModularClusterKmeans`, `ModularClusterKmeansStream`, and `StreamingClusterTracker`.
 
-> **Note (Post-Split Architecture):** Concrete async plugin wrappers (`PluginModularCluster` / `ModularClusterPlugin`) were moved out of `positronixlab` into `AtlasCompose` (built on `parallelazy`). This package provides the reusable clustering and streaming-tracking engines only.
+> **Note (Post-Split Architecture):** Concrete async plugin wrappers (`PluginModularCluster` / `ModularClusterPlugin`) were moved out of `positronixlab` into `AtlasCompose` (built on `parallelazy`). This package provides the reusable clustering and streaming-tracking engines only. All three classes (`ModularClusterKmeans`, `ModularClusterKmeansStream`, `StreamingClusterTracker`) are re-exported directly from `positronixlab.modularcluster`.
 
 ---
 
@@ -12,21 +12,22 @@ Synchronous adaptive K-Means clustering engine with 3-phase silhouette-score `K`
 
 ### Import
 ```python
-from positronixlab.modularcluster.modularcluster_kmeans import ModularClusterKmeans
+from positronixlab.modularcluster import ModularClusterKmeans
 ```
 
 ### Constructor
 ```python
 ModularClusterKmeans(
     metric: Literal['euclidean', 'cosine'] = 'cosine',
-    k_min: Optional[int] = None,
-    k_max: Optional[int] = None,
+    k_min: int | None = None,
+    k_max: int | None = None,
     max_iter: int = 100,
     tol: float = 1e-5,
     n_init: int = 1,
-    device: Optional[torch.device] = None,
+    device: torch.device | None = None,
     verbose: bool = False,
     precompute_distances: bool = True,
+    silhouette_sample_size: int | None = None,
 )
 ```
 
@@ -37,12 +38,13 @@ ModularClusterKmeans(
 - `max_iter` (`int`, default `100`): Maximum FAISS K-Means iterations (`niter`).
 - `tol` (`float`, default `1e-5`): Stored on `self.tol` (currently unused by FAISS K-Means).
 - `n_init` (`int`, default `1`): Number of FAISS random restarts (`nredo`).
-- `device` (`torch.device | None`): Target PyTorch device (default CPU). Inputs are automatically detached to CPU NumPy `float32` before FAISS training, and `ModularClusterKmeans` enables FAISS GPU mode when `device.type == 'cuda'`.
+- `device` (`torch.device | None`): Target PyTorch device (default CPU). Inputs are automatically detached to CPU NumPy `float32` before FAISS training; `ModularClusterKmeans` enables FAISS GPU mode only when `device.type == 'cuda'` and `hasattr(faiss, 'StandardGpuResources')` (falling back to CPU FAISS otherwise).
 - `verbose` (`bool`, default `False`): Print search progress.
-- `precompute_distances` (`bool`, default `True`): Precompute the `(n, n)` pairwise distance matrix once per `fit()` for faster silhouette evaluation.
+- `precompute_distances` (`bool`, default `True`): Precompute the `(n, n)` pairwise distance matrix once per `fit()` for faster silhouette evaluation. Automatically skipped when `silhouette_sample_size` is set and `< n`.
+- `silhouette_sample_size` (`int | None`, default `None`): Optional `sample_size` forwarded to `sklearn.metrics.silhouette_score` to subsample silhouette evaluation for large `n`. When `< n`, skips `(n, n)` `distance_cache` allocation even if `precompute_distances=True`.
 
 ### Methods
-- `fit(x: torch.Tensor) -> ModularClusterKmeans`: Runs adaptive `K` search on `x` of shape `(n_samples, n_features)`. Raises `ValueError` if `n_samples < 2`.
+- `fit(x: torch.Tensor) -> ModularClusterKmeans`: Runs adaptive `K` search on `x` of shape `(n_samples, n_features)`. Raises `ValueError` if `n_samples < 2`. If the computed `k_min > k_max`, falls back to a single cluster (`best_k=1`, `best_score=-1.0`, `silhouette_scores={1: -1.0}`, all-zero `labels`, and mean `centroids`).
 - `predict(x: torch.Tensor) -> torch.Tensor`: Assigns new points `(n_samples, n_features)` to nearest learned centroid. Raises `ValueError` if called before `fit()`.
 - `fit_predict(x: torch.Tensor) -> torch.Tensor`: Calls `fit(x)` and returns `self.labels`.
 - `print_stats() -> None`: Prints `best_k`, `best_score`, silhouette score, cluster sizes, and evaluated `K` values.
@@ -53,7 +55,7 @@ ModularClusterKmeans(
 - `best_k: Optional[int]` — selected optimal `K`.
 - `best_score: Optional[float]` — highest silhouette score in `[-1, 1]`.
 - `silhouette_scores: Dict[int, float]` — mapping of every evaluated `k -> silhouette_score`.
-- `distance_cache: Optional[np.ndarray]` — `(n_samples, n_samples)` distance matrix when `precompute_distances=True`.
+- `distance_cache: Optional[np.ndarray]` — `(n_samples, n_samples)` distance matrix when `precompute_distances=True` and `(silhouette_sample_size is None or silhouette_sample_size >= n)`.
 
 ---
 
@@ -63,19 +65,20 @@ Warm-startable adaptive K-Means clustering engine for streaming / sequential fra
 
 ### Import
 ```python
-from positronixlab.modularcluster.modularcluster_kmeans_stream import ModularClusterKmeansStream
+from positronixlab.modularcluster import ModularClusterKmeansStream
 ```
 
 ### Constructor
-Identical signature to `ModularClusterKmeans`.
+Identical signature to `ModularClusterKmeans` (including `silhouette_sample_size: int | None = None`). Note that `ModularClusterKmeansStream` always runs FAISS K-Means on CPU (moving resulting centroids and labels to `self.device`).
 
 Additionally maintains:
 - `_centroid_cache: Dict[int, np.ndarray]` — persists converged centroids per `k` **across** `fit()` calls so subsequent frames warm-start FAISS via `init_centroids` (automatically invalidated if feature dimensionality changes).
 - `_effective_max_iter: int` — active iteration budget for the current `fit()` call.
 
 ### Methods
-- `fit(x: torch.Tensor, warm_start_k: Optional[int] = None, k_search_radius: Optional[int] = None, max_iter_override: Optional[int] = None) -> ModularClusterKmeansStream`
-  - When both `warm_start_k` and `k_search_radius` are provided, evaluates every `k` in `[max(2, warm_start_k - k_search_radius), min(warm_start_k + k_search_radius, n - 1)]` instead of running the full adaptive search.
+- `fit(x: torch.Tensor, warm_start_k: int | None = None, k_search_radius: int | None = None, max_iter_override: int | None = None) -> ModularClusterKmeansStream`
+  - Computes `(bound_min, bound_max) = _compute_k_range(n)`. If `bound_min > bound_max`, falls back to a single cluster (`best_k=1`, `best_score=-1.0`, `silhouette_scores={1: -1.0}`, all-zero `labels`, mean `centroids`).
+  - When both `warm_start_k` and `k_search_radius` are provided, evaluates every `k` in `[max(bound_min, warm_start_k - k_search_radius), min(bound_max, warm_start_k + k_search_radius)]` instead of running the full adaptive search.
   - `max_iter_override` temporarily overrides `self.max_iter` for this `fit()` call (reset to `self.max_iter` after `fit()` returns).
 - `fit_predict(x: torch.Tensor, **fit_kwargs) -> torch.Tensor`: Forwards `**fit_kwargs` to `fit()` and returns `self.labels` (`torch.int64`).
 - `predict(x: torch.Tensor) -> torch.Tensor`: Assigns new points to nearest centroid.
@@ -89,7 +92,7 @@ Stateful per-layer streaming tracker wrapping `ModularClusterKmeansStream`.
 
 ### Import
 ```python
-from positronixlab.modularcluster.streaming_cluster_tracker import StreamingClusterTracker
+from positronixlab.modularcluster import StreamingClusterTracker
 ```
 
 ### Constructor
@@ -128,8 +131,8 @@ StreamingClusterTracker(
 
 ### Methods
 
-#### `update(positions: np.ndarray) -> Optional[Dict[str, Any]]`
-Processes one timestep of positions (shape `(n_samples, n_features)`, NumPy array).
+#### `update(positions: np.ndarray | torch.Tensor) -> dict[str, Any] | None`
+Processes one timestep of positions (shape `(n_samples, n_features)`, NumPy array or `torch.Tensor`, which is detached to CPU NumPy automatically).
 
 - Returns `None` when the frame is skipped as static (`drift < drift_threshold` and not a forced full search and `last_stats is not None`). Callers can republish `tracker.last_stats` if needed.
 - Otherwise returns (and stores in `self.last_stats`) a dictionary:
@@ -157,4 +160,4 @@ Processes one timestep of positions (shape `(n_samples, n_features)`, NumPy arra
 ## See Also
 - [MODULARCLUSTER_SYSTEM.md](MODULARCLUSTER_SYSTEM.md) — Architecture, search phases, and design notes
 - [MODULARCLUSTER_USAGE.md](MODULARCLUSTER_USAGE.md) — Practical examples and recipes
-- [`reports/modularcluster_analysis.md`](file:///home/cesare/Projects/PositronixLab/reports/modularcluster_analysis.md) — Module review notes
+- [`reports/open/modularcluster_analysis.md`](file:///home/cesare/Projects/PositronixLab/reports/open/modularcluster_analysis.md) — Module review notes

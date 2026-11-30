@@ -59,24 +59,33 @@ Reducers collapse architecture-specific activations into per-unit scalar summari
 
 `activations_to_scores()` orchestrates optional activation application, reduction, and normalization into standardized `[-1, 1]` unit scores `(bs, U)`:
 
-| Registry Key (`SCORERS`) | Function | Thresholding Rule |
+| Registry Key (`SCORERS`) | Function | Thresholding / Scaling Rule |
 | :--- | :--- | :--- |
-| `"quantile"` | `score_quantile` | Per-sample `torch.quantile(values, active_q, interpolation="higher")` |
-| `"top_k"` | `score_top_k` | Fast per-sample `torch.topk` selecting roughly the top `(1 - active_q)` fraction |
+| `"quantile"` | `score_quantile` | Per-sample `torch.quantile(values, active_q, interpolation="higher")`; supports `relu_zero_guard=False` to clamp threshold `>= eps` |
+| `"top_k"` | `score_top_k` | Fast per-sample `torch.topk` selecting roughly the top `(1 - active_q)` fraction; supports `relu_zero_guard=False` |
+| `"zscore_row"` | `score_zscore_row` | Per-sample z-score across units mapped smoothly to `(-1, 1)` via `tanh(z / scale)` (`scale=2.0`) |
+| `"zscore_batch"` | `score_zscore_batch` | Per-unit z-score across the batch mapped smoothly to `(-1, 1)` via `tanh(z / scale)` (`scale=2.0`) |
+| `"abs_max_row"` | `score_abs_max_row` | Unsigned magnitude (`values.abs()`) quantile scoring for pre-activation / signed linear layers; supports `relu_zero_guard=False` |
 | `"sign_preserving_row"` | `score_sign_preserving_row` | Scales positive/negative entries independently per row around `0.0` |
 | `"sign_preserving_batch"` | `score_sign_preserving_batch` | Scales positive/negative entries independently across the whole batch around `0.0` |
 | `"softmax"` | `score_softmax` | Argmax unit(s) -> `+1.0`, all others -> `-1.0` |
 
+`activations_to_scores()` forwards `score_scale: float = 2.0` (passed as `scale` to z-score scorers) and `relu_zero_guard: bool = False` (passed to quantile/top-k/abs-max scorers to prevent zero-threshold collapse on sparse ReLU activations).
+
 > [!NOTE]
-> If `activation_fn` is an `nn.Softmax` instance, `activations_to_scores` forces `score_method="softmax"`.
+> If `apply_activation=True` and `activation_fn` is an `nn.Softmax` instance, `activations_to_scores` forces `score_method="softmax"`.
 
 ### 2.4 Weighting, Running Stats & Scope Masks (`weighting.py`)
 
 - **Splitting**: `split_active_group(scores, threshold=0.0)` returns boolean `(idxs_on, idxs_off)` masks.
-- **Running stats**: `stats_update_(stats, scores)` updates an in-place `(U, 4)` buffer tracking `[count_on, count_off, sum_pos_scores, sum_neg_mag]`. `stats_activation_frequency(stats)` returns per-unit activation rate in `[0, 1]`.
+- **Running stats**:
+  - `stats_update_(stats, scores, threshold=0.0)` updates an in-place `(U, 4)` buffer tracking `[count_on, count_off, sum_pos_scores, sum_neg_mag]`. `stats_activation_frequency(stats)` returns per-unit activation rate in `[0, 1]`.
+  - `stats_update_ema_(ema_freq, scores, decay=0.99, threshold=0.0)` performs an in-place exponential moving average update of per-unit activation rates `ema_freq: (U,)`.
 - **Weighters (`WEIGHTERS`)**:
   - `"raw"` (`weight_raw`): magnitude distance from `threshold`.
   - `"inv_freq"` (`weight_inv_freq`): IDF-like reweighting $w_{\text{on}} \cdot \frac{\text{freq}^{-\alpha}}{\overline{\text{freq}^{-\alpha}}}$ so always-on hub neurons do not dominate centers.
+  - `"ema_freq"` (`weight_ema_freq`): IDF-like inverse-frequency reweighting on active units using `ema_freq` (or `freq`).
+  - `"inv_freq_both"` (`weight_inv_freq_both`): applies inverse-frequency scaling $f^{-\alpha}$ to `w_on` and complementary $(1 - f)^{-\alpha}$ scaling to `w_off` (using `ema_freq`, `freq`, or `stats`).
   - `"uniform"` (`weight_uniform`): binary `1.0` / `0.0` weights ignoring score magnitude.
 - **Scope masks**:
   - `mask_global_scope(U, device, dtype, unit_mask=None)` -> `(1, U)` mask (optionally masking out inactive slots, e.g., in `ModularOverSpace`).
@@ -88,7 +97,7 @@ Every contrastive function takes `(positions, w_on, w_off, scope_mask, ...)` and
 
 - `loss`: scalar total contrastive loss
 - `loss_on`: scalar active attraction term (or total CE)
-- `loss_off`: scalar inactive repulsion term (`0` for CE)
+- `loss_off`: scalar inactive repulsion term (`0` for `softmax_ce`)
 - `centers_on` / `centers_off`: `(bs, K, D)` weighted centroids per sample & scope
 - `mixed`: `(bs, K)` binary indicator (`1.0` where a scope has both active and inactive mass)
 
@@ -97,17 +106,23 @@ Every contrastive function takes `(positions, w_on, w_off, scope_mask, ...)` and
 | `"distance_log"` | $w_{\text{on}} \log(1 + \bar{d}_{\text{on}}) - w_{\text{off}} \log(1 + \bar{d}_{\text{off}})$ |
 | `"distance_linear"` | $w_{\text{on}} \bar{d}_{\text{on}} - w_{\text{off}} \bar{d}_{\text{off}}$ |
 | `"softmax_ce"` | Temperature-scaled ($\tau$) cross-entropy pulling active units toward `centers_on` within each scope |
+| `"simclr"` | Symmetric temperature-scaled ($\tau$) NT-Xent pulling active units to `centers_on` and inactive units to `centers_off`, averaged as $0.5 (\mathcal{L}_{\text{on}} + \mathcal{L}_{\text{off}})$ |
+| `"margin"` | Bounded hinge/triplet margin $\max(0,\; w_{\text{on}} \bar{d}_{\text{on}} - w_{\text{off}} \bar{d}_{\text{off}} + m)$ (default `space_type=SpaceType.EUCLIDEAN`, `margin=1.0`) preventing unbounded repulsion |
 
-The inner cores (`_distance_contrast_core`, `_softmax_ce_contrast_core`) are decorated with `@common.compile` (`torch.compile(mode="default")`) and keep all tensor shapes static `(bs, K, U)`.
+The inner cores (`_distance_contrast_core`, `_softmax_ce_contrast_core`, `_simclr_contrast_core`, `_margin_contrast_core`) are decorated with `@torch_compile` (`torch.compile(mode="default")`, disableable via `POSITRONIXLAB_COMPILE=0`) and keep all tensor shapes static `(bs, K, U)`.
 
 ### 2.6 Auxiliary Losses & SIGReg (`losses.py`, `sigreg.py`)
 
+`LOSSES` is exposed alongside `get_loss(name)` for case-insensitive lookup:
+
 | Registry Key (`LOSSES`) | Function | Purpose |
 | :--- | :--- | :--- |
-| `"centers"` | `loss_centers_repulsion` | Negative mean distance between `centers_on` and `centers_off` (symmetry breaking) |
-| `"batch"` | `loss_batch_repulsion` | Negative mean pairwise distance across active batch centers (anti-collapse) |
+| `"centers"` | `loss_centers_repulsion` | Repulsion between `centers_on` and `centers_off` (symmetry breaking); supports `repulsion_mode` (`"linear"`, `"log"`, `"exp"`) |
+| `"batch"` | `loss_batch_repulsion` | Pairwise repulsion across active batch centers (anti-collapse); supports `repulsion_mode` (`"linear"`, `"log"`, `"exp"`) |
 | `"sigreg"` | `loss_sigreg` | Isotropic Gaussian regularization (SIGReg) on `(M, D)` vectors |
 | `"sigreg_centers"` | `loss_sigreg_centers` | Dynamic-shape SIGReg applied only to `mixed > 0` centers (kept eager outside `torch.compile`) |
+| `"vicreg"` | `loss_vicreg` | Deterministic $O(ND + D^2)$ VICReg variance + off-diagonal covariance regularizer (`var_weight=1.0`, `cov_weight=1.0`, `target_std=1.0`, `eps=1e-4`) |
+| `"vicreg_centers"` | `loss_vicreg_centers` | Dynamic-shape VICReg applied only to `mixed > 0` scope centers (kept eager outside `torch.compile`) |
 | `"alignment"` | `loss_layer_alignment` | Pulls per-layer active centers toward their cross-layer mean |
 
 `sigreg.py` provides two isotropic Gaussianity estimators:
@@ -116,14 +131,13 @@ The inner cores (`_distance_contrast_core`, `_softmax_ce_contrast_core`) are dec
 
 ### 2.7 Shared Utilities (`common.py`) & Legacy API (`spacemath.py`)
 
-- `common.py` provides `zclamp`/`zclamp_`, `spow`/`spow_` (also monkey-patched onto `torch.Tensor`), module predicates (`is_linear`, `is_conv`, `is_layer`, `is_activation`), `torch.compile` decorators (`compile`, `staticmethod_compile`, `classmethod_compile`), and `clear_torch_compile_cache`. Importing `common.py` sets `torch.set_float32_matmul_precision('high')`.
+- `common.py` provides `zclamp`/`zclamp_`, `spow`/`spow_` (also monkey-patched onto `torch.Tensor`), module predicates (`is_linear`, `is_conv`, `is_layer`, `is_activation`), `torch.compile` decorators (`torch_compile`, `staticmethod_compile`, `classmethod_compile` — disabled when `POSITRONIXLAB_COMPILE=0`), `clear_torch_compile_cache`, and `effective_rank(positions)` (spectral effective rank $\exp(H(\sigma_{\text{norm}}))$ of centered 2D embeddings for detecting collapse). Importing `common.py` sets `torch.set_float32_matmul_precision('high')`.
 - `spacemath.py` retains legacy v1 `SpaceMath`, `LayerType`, and `ActivationType` for backward compatibility with `ModularSpace`, `ModularObserver`, and `tasks/compositionality`. New code should prefer the v2 primitives.
 
 ---
 
 ## 3. Known Caveats
 
-See [`reports/spacemath_analysis.md`](file:///home/cesare/Projects/PositronixLab/reports/spacemath_analysis.md) for the full defect audit. Key operational notes:
-- `contrast_*` functions trigger `torch.compile` on first call; in read-only-home environments, set `TRITON_CACHE_DIR` and `TORCHINDUCTOR_CACHE_DIR` to a writable directory (e.g., `/tmp`).
-- `score_normalize_by_threshold` currently assumes `values >= threshold` are non-negative; for all-negative pre-activation rows, prefer `score_sign_preserving_row` or apply a non-negative activation (e.g., `nn.ReLU`) first.
-- Keep `loss_sigreg_centers` outside compiled regions because `centers[mixed > 0]` has data-dependent shape.
+See [`reports/open/spacemath_analysis.md`](file:///home/cesare/Projects/PositronixLab/reports/open/spacemath_analysis.md) for the full defect audit. Key operational notes:
+- `contrast_*` functions trigger `torch.compile` on first call unless `POSITRONIXLAB_COMPILE=0` is set; in read-only-home environments, set `TRITON_CACHE_DIR` and `TORCHINDUCTOR_CACHE_DIR` to a writable directory (e.g., `/tmp`).
+- Keep `loss_sigreg_centers` and `loss_vicreg_centers` outside compiled regions because `centers[mixed > 0]` has data-dependent shape.

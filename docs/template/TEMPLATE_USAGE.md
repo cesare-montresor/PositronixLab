@@ -9,10 +9,11 @@ from positronixlab.template import TemplateFactory
 
 # List registered experiments
 print(list(TemplateFactory.EXPERIMENTS.keys()))
-# ['covertype', 'higgs', 'mnist_fc', 'mnist_cnn', 'fmnist_fc', 'fmnist_cnn']
+# ['covertype', 'higgs', 'mnist_fc', 'mnist_cnn', 'fmnist_fc', 'fmnist_cnn', 'sota_add_mul', 'sota_cvr', 'sota_syneval']
 
 # Instantiate by name
 template = TemplateFactory.FromName("mnist_fc", name="mnist_fc_exp")
+sota_template = TemplateFactory.FromName("sota_add_mul", name="add_mul_hpo")
 
 print("Tunable parameters:", list(template.params.keys()))
 print("Fixed constants:", template.get_fixed())
@@ -164,7 +165,7 @@ assert reloaded.to_dict() == template.to_dict()
 clone = TemplateBase.from_dict(template.to_dict())
 ```
 
-> **Note:** Keep `fixed` values to YAML-safe primitives (`int`, `float`, `str`, `bool`, `None`, `list`, `dict`). Avoid Python tuples in `fixed`, as `save()` uses `yaml.dump` while `load()` uses `yaml.safe_load`.
+`save()` normalizes values with `positronixlab.utils.to_plain_python()` and writes with `yaml.safe_dump()`, so `load()` (`yaml.safe_load`) round-trips cleanly.
 
 ---
 

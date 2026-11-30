@@ -6,11 +6,11 @@ How to instantiate `ModularUI`, feed aggregated training/space/cluster data into
 
 ## Quick Start
 
-> **Note:** `positronixlab/modularui/__init__.py` is currently empty, so import directly from `positronixlab.modularui.modularui` (and sibling submodules).
+`positronixlab.modularui` lazily exports `ModularUI` and all public widget/layout classes (requires the optional UI extra: `pip install 'positronixlab[ui]'`).
 
 ```python
 import numpy as np
-from positronixlab.modularui.modularui import ModularUI
+from positronixlab.modularui import ModularUI
 
 # Create the UI store + Dash app (set open_browser=False in headless/server runs)
 ui = ModularUI(
@@ -84,7 +84,7 @@ All ingestion methods are thread-safe and accept Python scalars, NumPy arrays, o
   - `ui.add_overall_spaceloss_point(names, values)` → `add_spaceloss_point("global", names, values)`.
 
 ### Positions & Clusters
-- `ui.add_position_step(layer_id: str, points, index: Optional[int] = None)` — appends one `(N, 2)` projected snapshot. Pass monotonically increasing contiguous `index` values (`0, 1, 2, ...`) so cluster alignment stays exact.
+- `ui.add_position_step(layer_id: str, points, index: int | None = None)` — appends one `(N, 2)` projected snapshot along with its exact absolute timeline index in `_position_indices` (auto-incrementing from `_position_last_index` when `index is None`, and supporting sparse/non-contiguous indices).
 - `ui.add_cluster(layer_id, position_index, labels, best_k, best_score, centroids)` — appends a cluster snapshot tagged with the absolute `position_index`.
 
 ---
@@ -94,14 +94,16 @@ All ingestion methods are thread-safe and accept Python scalars, NumPy arrays, o
 `ModularUI` can be inspected without running the web server:
 
 ```python
-ui.get_training_groups()           # {"loss": {"train": [...], "val": [...]}}
-ui.get_family_groups("spaceloss")  # {"loss": {"fc1": [...], "mean (all layers)": [...]}}
-ui.get_known_layer_ids()           # sorted union of observed, positioned, and progressing layers
-ui.get_position_steps("fc1")       # number of retained steps
-ui.get_position_at("fc1", 0)       # (N, 2) ndarray at relative index 0
-ui.get_cluster_for_index("fc1", 0) # most recent cluster snapshot <= absolute step
-ui.debug_state()                   # compact summary dict for debugging
-ui.reset()                         # clears all stores
+ui.get_training_groups()                  # {"loss": {"train": [...], "val": [...]}}
+ui.get_family_groups("spaceloss")         # {"loss": {"fc1": [...], "mean (all layers)": [...]}}
+ui.get_known_layer_ids()                  # sorted union of observed, positioned, and progressing layers
+ui.get_position_steps("fc1")              # number of retained steps
+ui.get_position_at("fc1", 0)              # (N, 2) ndarray at relative index 0
+ui.get_position_frame("fc1", None)        # atomic (points, abs_idx, cluster_snap, n_steps, rel_idx)
+ui.get_cluster_for_index("fc1", 0)        # most recent cluster snapshot <= absolute step
+ui.is_running()                           # True while background Werkzeug server thread is alive
+ui.debug_state()                          # compact summary dict for debugging
+ui.reset()                                # clears all stores
 ```
 
 ---
@@ -123,7 +125,4 @@ See [example_modularui_headless.py](file:///home/cesare/Projects/PositronixLab/e
 ## Known Caveats
 
 - Pass `open_browser=False` in headless/CI environments (the default is `True`).
-- Pass a 2-tuple `(epoch, epochs)` to `ui.set_var("epoch", ...)` — scalar integers are not accepted by `HomeLayout._format_epoch`.
-- Keep `add_position_step(..., index=...)` contiguous (`0, 1, 2, ...`) when pairing with `add_cluster` so `_position_offset_locked` aligns relative and absolute indices.
-- Avoid passing a `dict` of CUDA tensors to `add_spaceloss_point`; move scalar values to CPU/Python floats first.
-- See [`reports/modularui_analysis.md`](file:///home/cesare/Projects/PositronixLab/reports/modularui_analysis.md) for the full list of known defects and design notes.
+- See [`reports/open/modularui_analysis.md`](file:///home/cesare/Projects/PositronixLab/reports/open/modularui_analysis.md) for historical audit and design notes.

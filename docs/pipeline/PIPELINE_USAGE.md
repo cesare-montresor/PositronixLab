@@ -35,7 +35,7 @@ class ExperimentConfig(TrainConfig, DataConfig):
 
 ### Constructing from Dicts (`from_dict`)
 
-`from_dict()` silently drops unknown keys (useful when passing mixed Ax parameters or legacy YAML files) and coerces primitive types:
+`from_dict()` silently drops unknown keys (useful when passing mixed Ax parameters or legacy YAML files), unwraps `Optional[T]` / `T | None` annotations (both runtime types and stringified annotations), coerces `list` values to `tuple` for tuple-typed fields, and coerces primitive types:
 
 ```python
 cfg = ExperimentConfig.from_dict({
@@ -46,8 +46,6 @@ cfg = ExperimentConfig.from_dict({
     "ignored_extra_key": 999,   # dropped silently
 })
 ```
-
-> **Tip:** Always include `from __future__ import annotations` in modules defining `BaseConfig` subclasses so `Optional[T]` annotations are stringified consistently for `from_dict()` coercion.
 
 ### Immutable Updates & Deterministic Signatures
 
@@ -141,9 +139,9 @@ with MyPipeline(cfg, opts) as pipe:
 
 ### Handling Errors and Timeouts in `wait()`
 
-- **`terminate_on_error=True` (default):** as soon as `is_error()` returns `True`, `wait()` calls `shutdown()` and raises `RuntimeError` containing the collected plugin error messages.
-- **`terminate_on_error=False`:** `wait()` logs the error and continues polling until `is_complete()` or `timeout_sec`. (Note: currently logs on every poll iteration — use a larger `poll_interval` if running with `terminate_on_error=False`.)
-- **`timeout_sec`:** when elapsed time reaches `timeout_sec`, `wait()` calls `shutdown()` and raises `TimeoutError`. Pass `timeout_sec=None` for unbounded runs.
+- **`terminate_on_error=True` (default):** as soon as `is_error()` returns `True`, `wait()` records the errors in `self._last_errors`, calls `shutdown()`, and raises `RuntimeError` containing the collected plugin error messages.
+- **`terminate_on_error=False`:** `wait()` records the errors in `self._last_errors`, logs each distinct error detail once (deduplicating repeated identical messages across poll iterations), and continues polling until `is_complete()` or `timeout_sec`.
+- **`timeout_sec`:** when elapsed time reaches `timeout_sec`, `wait()` records any collected errors in `self._last_errors`, calls `shutdown()`, and raises `TimeoutError`. Pass `timeout_sec=None` for unbounded runs.
 
 ---
 

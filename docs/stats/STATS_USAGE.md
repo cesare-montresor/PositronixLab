@@ -178,9 +178,10 @@ Rules of thumb:
 - **Never retain uncloned outputs of `_as_tensor`**: `_as_tensor` may return a
   view over a recycled IPC/cudagraph buffer or NumPy array. All built-in
   reducers `.clone()` on write; `_to_np()` always copies.
-- **Convert drained tensors to CPU before `UmapProcessor.process()`**:
-  `Stream.drain()` preserves the incoming device, while `UmapProcessor.process()`
-  calls `t.numpy()`.
+- **`UmapProcessor.process()` handles device/grad conversion automatically**:
+  each tensor is converted via `t.detach().cpu().numpy()`, `n_neighbors` is
+  clamped for tiny layers (`<= num_neurons - 1`), and warm-start falls back to
+  `init="spectral"` if `num_neurons` changes.
 
 ## Troubleshooting
 
@@ -188,6 +189,5 @@ Rules of thumb:
 |---|---|
 | `ImportError` when instantiating `UmapProcessor` | Neither `cuml` nor `umap-learn` is installed; install `umap-learn` (CPU) or `cuml` (GPU). |
 | No output from `UmapProcessor` while `progress()` grows | Expected during the initial `n_samples` collection phase; wait or lower `n_samples`. |
-| `Stream.drain()` returns `({}, n)` with `DisplacementReducer` | Messages were ingested (incrementing `_count`), but none exceeded `threshold`. Skip calling `OverallProcessor.process({})` on empty blocks. |
-| `RuntimeError` in `WindowReducer.drain()` after a shape change | `WindowReducer` does not reset its deque when tensor shape changes; recreate the reducer or use `EmaReducer`/`MeanReducer`. |
+| `Stream.due()` stays `False` with `DisplacementReducer` | Ingested frames did not exceed `threshold`, so `reducer._dirty` remained empty and `_count` was not incremented. |
 | `UmapProcessor` collection resets unexpectedly | Input feature dimensions (`shape[1:]`) changed during collection; buffer clears by design. |

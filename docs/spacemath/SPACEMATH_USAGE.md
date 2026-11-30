@@ -118,16 +118,18 @@ if cluster_mask is not None:
 
 ---
 
-## 4. Direct Geometry, Losses & SIGReg
+## 4. Direct Geometry, Losses, VICReg & Effective Rank
 
 ```python
 from positronixlab.spacemath import (
     SpaceType,
     distance_elementwise,
     distance_pairwise,
+    effective_rank,
     loss_batch_repulsion,
     loss_layer_alignment,
     loss_sigreg,
+    loss_vicreg,
     space_normalize,
 )
 
@@ -141,15 +143,24 @@ d_pw = distance_pairwise(x, y, space_type=SpaceType.EUCLIDEAN)  # (16, 16)
 l_weak = loss_sigreg(x, space_type=SpaceType.COSINE, method="weak", sketch_dim=64)
 l_strong = loss_sigreg(x, space_type=SpaceType.EUCLIDEAN, method="strong", sketch_dim=32)
 
+# Deterministic O(ND + D^2) VICReg variance + covariance regularizer
+l_vicreg = loss_vicreg(x, space_type=SpaceType.COSINE, var_weight=1.0, cov_weight=1.0)
+
+# Repulsion mode ("linear", "log", or "exp")
+l_batch = loss_batch_repulsion(x, space_type=SpaceType.EUCLIDEAN, repulsion_mode="exp")
+
 # Cross-layer alignment across L layers of (bs, D) active centers
 l_align = loss_layer_alignment([x, y], space_type=SpaceType.COSINE)
+
+# Spectral effective rank for collapse diagnostics
+rank = effective_rank(x)
 ```
 
 ---
 
 ## 5. Registry Discovery
 
-All v2 primitive families expose a dictionary registry and a case-insensitive lookup helper (except `LOSSES`, which is accessed directly by key):
+All v2 primitive families expose a dictionary registry and a case-insensitive lookup helper:
 
 ```python
 from positronixlab.spacemath import (
@@ -157,7 +168,7 @@ from positronixlab.spacemath import (
     SCORERS, get_scorer,
     WEIGHTERS, get_weighter,
     CONTRASTS, get_contrast,
-    LOSSES,
+    LOSSES, get_loss,
 )
 
 print("Reducers :", sorted(REDUCERS))
@@ -171,9 +182,12 @@ print("Losses   :", sorted(LOSSES))
 
 ## 6. Environment Tip for `torch.compile`
 
-Because `contrast_*` functions compile on first invocation, set writable cache directories if running in a sandboxed or read-only-home environment:
+Because `contrast_*` functions compile on first invocation, set writable cache directories if running in a sandboxed or read-only-home environment, or disable compilation with `POSITRONIXLAB_COMPILE=0`:
 
 ```bash
 TRITON_CACHE_DIR=/tmp/triton_cache TORCHINDUCTOR_CACHE_DIR=/tmp/torchinductor_cache \
   .venv/bin/python examples/spacemath/example_spacemath.py
+
+# Or disable torch.compile entirely:
+POSITRONIXLAB_COMPILE=0 .venv/bin/python examples/spacemath/example_spacemath.py
 ```

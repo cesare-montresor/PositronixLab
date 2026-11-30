@@ -86,6 +86,8 @@ Computed in one shot via one-hot matmul:
 overlap = one_hot(assignment_t).T @ one_hot(assignment_{t-1})     # [K_t, K_{t-1}]
 ```
 
+In `ClusterTracker` (`custertracker.py`), `_one_hot(assignment, k)` enforces that every non-negative assignment ID is strictly `< k` (raising `ValueError` on out-of-bounds IDs while ignoring `-1` unassigned items). `ClusterTracker` also accepts `max_history: int | None = None` to cap the stored `history` of per-step `ClusterEvent` lists (setting `max_history <= 0` disables history retention).
+
 ### 3.2 Grouping / sorting (as sketched bottom-left)
 
 - Indices are grouped by their **new** cluster assignment (this *is* `P_t`).

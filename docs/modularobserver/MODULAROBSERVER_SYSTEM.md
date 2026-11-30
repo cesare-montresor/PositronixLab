@@ -56,10 +56,11 @@ It sits between a PyTorch model and downstream consumers such as `ModularSpace` 
 
 | File | Contents | Status |
 | :--- | :--- | :--- |
-| `positronixlab/modularobserver/__init__.py` | Package marker (currently empty; import from submodules directly) | Active |
+| `positronixlab/modularobserver/__init__.py` | Eager exports (`ModelMapper`, `ModelGraph`, `ModelNode`, `ModelEdge`, `GraphFormatter`, `TRACE_ALWAYS`, `extract_layer_io_metrics`, `LayerObserver`) and PEP 562 lazy exports (`ModularObserver`, `ActivationCache`, `infer_layer_info`, `reduce_activation_2d`) | Active |
 | `positronixlab/modularobserver/modelmapper.py` | `TRACE_ALWAYS`, `extract_layer_io_metrics`, `ModelNode`, `ModelEdge`, `ModelGraph`, `GraphFormatter`, `_MapperInterceptor`, `ModelMapper` | Active |
 | `positronixlab/modularobserver/modularobserver.py` | `ModularObserver` and callback type aliases (`PreForwardCallback`, `ForwardCallback`, `WeightCallback`) | Active |
-| `positronixlab/modularobserver/layerobserver.py` | `LayerObserver` standalone per-layer hook wrapper (not currently wired into `ModularObserver`) | Orphaned |
+| `positronixlab/modularobserver/activation_cache.py` | `CACHE_FORMAT_VERSION`, `reduce_activation_2d`, `infer_layer_info`, `ActivationCache` (content-addressed disk cache for frozen-model activations and scores; no `parallelazy` dep) | Active |
+| `positronixlab/modularobserver/layerobserver.py` | `LayerObserver` standalone per-layer hook wrapper (not currently wired into `ModularObserver`) | Standalone |
 
 ---
 
@@ -149,18 +150,43 @@ When `device` is omitted, `ModularObserver` infers it from `model.device`, then 
 
 ---
 
+### `activation_cache.py`
+
+Content-addressed disk cache for frozen-model layer activations or `[-1, 1]` unit scores, lazily exported from `positronixlab.modularobserver` with zero `parallelazy` dependency.
+
+- **`CACHE_FORMAT_VERSION = 3`**: Format version validated on `try_load()`.
+- **`reduce_activation_2d(act: torch.Tensor, module: nn.Module | None = None) -> torch.Tensor`**: Reduces layer activations to 2D `(B, U)` (pass-through for 2D; spatial mean for `_ConvNd` / 4D; sequence mean over `dim=1` for 3D; flatten otherwise).
+- **`infer_layer_info(name: str, module: nn.Module) -> dict[str, Any]`**: Builds an `observed_layers` metadata dict (`name`, `out_units`, `layer_type`, `activation_type=None`) compatible with `LayerSpace`.
+- **`ActivationCache`**:
+  ```python
+  ActivationCache(
+      cache_dir: str | Path,
+      *,
+      cache_mode: Literal["activations", "scores"] = "activations",
+      cache_dtype: Literal["float16", "float32"] = "float32",
+      scoring: str = "quantile",
+      active_q: float = 0.80,
+      reducer: str | None = None,
+      apply_activation: bool = False,
+      activation_fn: nn.Module | None = None,
+  )
+  ```
+  - `compute_cache_path(cache_root, *, signature_fields, cache_mode="activations", cache_dtype="float32", prefix="cache", scoring="quantile", active_q=0.80, reducer=None, apply_activation=False) -> Path`: Deterministic SHA-1 content-addressed directory path under `cache_root`.
+  - `try_load() -> tuple[dict[str, Any], dict[str, torch.Tensor]] | None`: Loads `(metadata, tensors)` from `metadata.pt` / `tensors.pt` with `weights_only=True` if format version and `cache_mode` match.
+  - `build(model, dataloader, *, device=None, target_layers=None, extra_metadata=None) -> tuple[dict[str, Any], dict[str, torch.Tensor]]`: Runs a single `eval()` + `torch.no_grad()` pass over `dataloader`, detaches/reduces (or scores) activations onto CPU, and persists atomically via PID-scoped temp files and `os.replace`.
+  - `load_or_build(model_and_loader_fn, *, force_rebuild=False, device=None, target_layers=None, extra_metadata=None) -> tuple[dict[str, Any], dict[str, torch.Tensor], bool]`: Returns `(meta, tensors, cache_hit)`, invoking `model_and_loader_fn()` only on a cache miss (or when `force_rebuild=True`).
+
+---
+
 ### `layerobserver.py`
 
 #### `LayerObserver`
-Lightweight per-layer hook wrapper initialized with `(observer, layer_id, node)` exposing `on_pre_forward_layer`, `on_forward_layer`, `on_backward_layer`, and `on_grad_weights`. Currently unused by `ModularObserver`.
+Lightweight per-layer hook wrapper initialized with `(observer, layer_id, node)` exposing `on_pre_forward_layer`, `on_forward_layer`, `on_backward_layer`, and `on_grad_weights`. Each registration method removes any previously registered handle(s) before attaching a new callback (or clearing when `callback=None`), preventing hook leaks, and `on_grad_weights` captures each parameter via default argument binding. Currently standalone (not wired into `ModularObserver`).
 
 ---
 
 ## Known Limitations & Caveats
 
-See [`reports/modularobserver_analysis.md`](file:///home/cesare/Projects/PositronixLab/reports/modularobserver_analysis.md) for the historical audit. Remaining caveats:
+See [`reports/open/modularobserver_analysis.md`](file:///home/cesare/Projects/PositronixLab/reports/open/modularobserver_analysis.md) for the historical audit. Remaining caveat:
 
 1. **Execution-order edges**: Dynamic edges reflect forward-hook invocation order (`sequence[-1] -> current`), not tensor dataflow, so parallel branches produce sequential edges and skip connections are omitted.
-2. **Probabilistic `trace_samples` (float)**: Currently does not perform a random draw and decrements to `0` after the first pass. Use integer budgets (`0`, `1`, `N`) or `TRACE_ALWAYS`.
-3. **Import-time dependencies**: `modelmapper.py` has an unused `graphviz` import, `layerobserver.py` has an unused `pymoo` import, and `modularobserver.py` imports `PipelineConfig` (pulling in `parallelazy`) at module load time.
-4. **Orphaned `layerobserver.py`**: Still contains the old late-binding closure in `on_grad_weights` (fixed in `ModularObserver`).

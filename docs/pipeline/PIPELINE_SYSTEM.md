@@ -17,7 +17,7 @@ classDiagram
         +to_dict() dict
         +to_yaml() str
         +with_updates(**overrides) Self
-        +save(filepath) None
+        +save(filepath) Path
         +load(filepath) Self
         +from_dict(data) Self
     }
@@ -89,9 +89,10 @@ classDiagram
 
 | File | Exports | Purpose |
 |---|---|---|
-| `positronixlab/pipeline/__init__.py` | `BaseConfig` (eager); `Pipeline`, `PipelineConfig`, `PipelineOptions`, `PipelineConfigV1`, `PipelineConfigV2` (lazy) | Package entry point using PEP 562 `__getattr__` so importing `BaseConfig` avoids loading `parallelazy`. |
+| `positronixlab/pipeline/__init__.py` | `BaseConfig` (eager); `Pipeline`, `PipelineConfig`, `PipelineOptions`, `PipelineConfigV1`, `PipelineConfigV2` (lazy) | Package entry point using PEP 562 `__getattr__` so importing `BaseConfig` (or `PipelineConfig` / `V1` / `V2`) avoids loading `parallelazy`. |
 | `positronixlab/pipeline/config.py` | `BaseConfig` | Framework-independent dataclass base used by all composable domain config mixins (`DataConfig`, `TrainConfig`, `MetaModelConfig`, `LayerSpaceConfig`, `PipelineConfig`). |
-| `positronixlab/pipeline/pipeline_config.py` | `PipelineOptions`, `PipelineConfig` | `ManagerOptions` subclass for runtime controls and minimal `PipelineConfig` base (`seed`, `device`). |
+| `positronixlab/pipeline/pipeline_config.py` | `PipelineConfig` (eager); `PipelineOptions` (lazy) | Minimal `parallelazy`-free `PipelineConfig` base (`seed`, `device`), with a PEP 562 lazy re-export of `PipelineOptions` (guarded by `TYPE_CHECKING`). |
+| `positronixlab/pipeline/pipeline_options.py` | `PipelineOptions` | `parallelazy.plugin_data.ManagerOptions` subclass for runtime execution controls. |
 | `positronixlab/pipeline/pipeline.py` | `Pipeline` | Generic ABC wrapping `parallelazy.PluginManager`. Subclassed by `positronixlab.nas.trial_pipeline.TrialPipeline` and concrete pipelines in `AtlasCompose`. |
 | `positronixlab/pipeline/pipeline_config_v1.py` | `PipelineConfigV1` | Flat monolithic config for `ModularSpace` (V1). |
 | `positronixlab/pipeline/pipeline_config_v2.py` | `PipelineConfigV2` | Flat monolithic config for `LayerSpace` + `SpaceStep` (V2). |
@@ -107,16 +108,16 @@ Minimal dataclass base with `name: str = "default_config"`.
 | Method | Behavior |
 |---|---|
 | `signature() -> str` | Deterministic MD5 hex digest over `json.dumps(self.to_dict(), sort_keys=True, default=str)`. |
-| `to_dict() -> Dict[str, Any]` | Deep dictionary conversion via `dataclasses.asdict(self)`. |
-| `to_yaml() -> str` | YAML string via `yaml.dump(self.to_dict(), sort_keys=False)`. |
+| `to_dict() -> dict[str, Any]` | Deep dictionary conversion via `dataclasses.asdict(self)`. |
+| `to_yaml() -> str` | YAML string via `yaml.safe_dump(_yaml_safe(self.to_dict()), sort_keys=False)` (tuples are converted recursively to lists for safe YAML output). |
 | `with_updates(**overrides) -> Self` | Returns a new instance via `dataclasses.replace()`, silently ignoring keys not defined on the dataclass. Never mutates `self`. |
-| `save(filepath: str) -> None` | Creates parent directories as needed; writes JSON if `filepath.endswith(".json")`, otherwise YAML. |
-| `load(filepath: str) -> Self` | Reads JSON (`.json`) or YAML (`yaml.safe_load`) and constructs via `cls.from_dict(data or {})`. |
-| `from_dict(data: Dict[str, Any]) -> Self` | Filters out unknown keys, preserves `None`, and performs best-effort primitive coercion (`bool`, `int`, `float`, `str`). |
+| `save(filepath: str \| Path) -> Path` | Creates parent directories as needed; writes JSON if `path.suffix.lower() == ".json"`, otherwise safe YAML via `yaml.safe_dump(_yaml_safe(...))`; returns the `Path`. |
+| `load(filepath: str \| Path) -> Self` | Reads JSON (`.json`) or YAML (`yaml.safe_load`), validates the root object is a mapping (raising `ValueError` otherwise), and constructs via `cls.from_dict(data or {})`. |
+| `from_dict(data: dict[str, Any]) -> Self` | Filters out unknown keys, preserves `None`, unwraps `Optional[T]` and `T \| None` (both runtime types and string annotations), coerces `list` to `tuple` for tuple-typed fields, and performs best-effort primitive coercion (`bool`, `int`, `float`, `str`). |
 
-### `PipelineOptions` (`pipeline_config.py`)
+### `PipelineOptions` (`pipeline_options.py`)
 
-Extends `parallelazy.plugin_data.ManagerOptions` with pipeline-level controls:
+Defined in `pipeline_options.py` (and lazily re-exported by `pipeline_config.py` and `positronixlab.pipeline`). Extends `parallelazy.plugin_data.ManagerOptions` with pipeline-level controls:
 
 | Field | Default | Description |
 |---|---|---|
@@ -163,14 +164,13 @@ __init__(config, options)
 - `enable_monitoring(hotkey="m")` — enables `parallelazy` runtime monitoring and optional report hotkey.
 - `get_env(key=None)` — reads a single key or the entire shared environment dict.
 - `all_plugins_terminated()` — `True` iff at least one plugin is loaded and none have `process_alive == True`.
-- `is_error()` — `True` if any plugin's `worker_status.state == "error"`.
+- `is_error()` — `True` if any plugin's `worker_status.state == "error"`, or if a plugin process died abruptly (`not status.process_alive` while `worker_status.state == "running"`).
 - `get_errors()` — returns `{plugin_id: [error_msgs]}` preferring `worker_status.errors` (stringifying list/tuple entries), falling back to `plugin_errors(plugin_id)` (wrapped in `try/except`) when alive, or formatting a positive integer error count as `["Worker reported N error(s)"]`.
+- `wait(...)` — blocks until `is_complete()`, error, or `timeout_sec`. Records collected errors in `self._last_errors` on error or timeout, and deduplicates repeated identical error logs when `terminate_on_error=False`.
 - `shutdown()` / `close()` — idempotent teardown; `Pipeline` supports `with MyPipeline(...) as p:`.
 
 ---
 
-## Known Limitations
+## Further Reading
 
-- `pipeline_config.py` imports `parallelazy.plugin_data.ManagerOptions` at module level, so importing `PipelineConfig` (or `V1`/`V2`) currently requires `parallelazy` to be importable. Import `BaseConfig` directly from `positronixlab.pipeline` (or `positronixlab.pipeline.config`) for `parallelazy`-free code.
-- `BaseConfig.from_dict()` string-matches `"Optional[T]"` annotations; subclasses without `from __future__ import annotations` (including `PipelineConfigV2`) skip coercion for `Optional[...]` fields.
-- See [`reports/pipeline_analysis.md`](file:///home/cesare/Projects/PositronixLab/reports/pipeline_analysis.md) for the full list of known defects and refactor recommendations.
+- See [`reports/open/pipeline_analysis.md`](file:///home/cesare/Projects/PositronixLab/reports/open/pipeline_analysis.md) for the historical design analysis and refactor notes.

@@ -6,7 +6,7 @@ Practical recipes for configuring and running `DeeplearningTrain`, `Deeplearning
 
 ## 1. Composing a Config
 
-`TrainConfig` is a composable `BaseConfig` mixin. Because `DeeplearningBase` and `DeeplearningTrain.inference()` read `config.task`, compose `TrainConfig` with `MetaModelConfig` (which defines `task: str = "classification"`) or a small config defining `task`:
+`TrainConfig` is a composable `BaseConfig` mixin and works directly with `DeeplearningBase`, `DeeplearningTrain.train()`/`validate()`, and `DeeplearningEval` (`DeeplearningBase.__init__` uses `getattr(config, "task", None)`). If you also call `DeeplearningTrain.inference()`, compose `TrainConfig` with `MetaModelConfig` (which defines `task: str = "classification"`) or a small config defining `task`:
 
 ```python
 from dataclasses import dataclass
@@ -124,7 +124,7 @@ trainer.on_batch_end(inspect_batch, with_metrics=True, phase="train")
 trainer.on_prediction(on_pred, phase="train")
 ```
 
-> **Note:** Each hook holds a single callback; registering a second callback on the same hook replaces the first. If you need batch data in `on_batch_start` on `DeeplearningTrain`, attach it directly on `trainer.trainer.on_batch_start(cb, with_data=True)` (since `DeeplearningTrain.on_batch_start` does not currently forward `with_data`).
+> **Note:** Each hook holds a single callback; registering a second callback on the same hook replaces the first. All five callback registration methods on `DeeplearningTrain` validate `phase` (`"train"`, `"val"`, or `"both"`), and `on_batch_start(cb, with_data=True, phase=...)` forwards `with_data` to `trainer` / `validator`.
 
 ---
 
@@ -173,7 +173,7 @@ trainer.add_early_stopping(max_attempts=3, min_gain=0.01, metric="loss")
 
 ## 7. Draft Mode (Fast Smoke Runs)
 
-Pass `draft=True` to `DeeplearningTrain` or `DeeplearningEval` to cap execution to 1 epoch and ~20 batches per epoch (see [`reports/deeplearning_analysis.md`](file:///home/cesare/Projects/PositronixLab/reports/deeplearning_analysis.md)):
+Pass `draft=True` to `DeeplearningTrain` or `DeeplearningEval` to cap execution to 1 epoch and ~20 batches per epoch (see [`reports/open/deeplearning_analysis.md`](file:///home/cesare/Projects/PositronixLab/reports/open/deeplearning_analysis.md)):
 
 ```python
 trainer = DeeplearningTrain(config=cfg, model=model, dp=dp, draft=True)

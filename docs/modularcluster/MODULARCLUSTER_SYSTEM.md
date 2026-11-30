@@ -21,14 +21,16 @@ StreamingClusterTracker        (per-layer streaming state: EMA drift gating,
 ```
 
 ### 1. `ModularClusterKmeans` (`modularcluster_kmeans.py`)
-- Wraps `faiss.Kmeans` with `'euclidean'` and `'cosine'` (spherical, L2-normalized) metrics.
-- Selects `K` automatically by maximizing `sklearn.metrics.silhouette_score`.
-- Optionally caches the `(n, n)` pairwise distance matrix (`precompute_distances=True`) so silhouette evaluation across candidate `K` values avoids recomputing distances.
+- Wraps `faiss.Kmeans` with `'euclidean'` and `'cosine'` (spherical, L2-normalized) metrics. Enables FAISS GPU mode only when `device.type == 'cuda'` and `hasattr(faiss, 'StandardGpuResources')` (falling back to CPU FAISS otherwise).
+- Selects `K` automatically by maximizing `sklearn.metrics.silhouette_score` (with optional `silhouette_sample_size` subsampling).
+- Optionally caches the `(n, n)` pairwise distance matrix (`precompute_distances=True`) when `silhouette_sample_size` is `None` or `>= n` so silhouette evaluation across candidate `K` values avoids recomputing distances.
+- Falls back cleanly to a single cluster (`best_k=1`, `best_score=-1.0`) when `k_min > k_max`.
 
 ### 2. `ModularClusterKmeansStream` (`modularcluster_kmeans_stream.py`)
-- Extends the adaptive K-Means workflow for sequential frames where embeddings move smoothly:
+- Extends the adaptive K-Means workflow for sequential frames where embeddings move smoothly (running FAISS K-Means on CPU while placing resulting centroids/labels on `self.device`):
   - **Per-`k` centroid cache (`_centroid_cache`)**: persists converged centroids across `fit()` calls and passes them as `init_centroids` to FAISS, making continuation steps fast.
-  - **Narrow warm-start window**: `fit(x, warm_start_k=..., k_search_radius=..., max_iter_override=...)` exhaustively checks only `[warm_start_k - r, warm_start_k + r]` with a reduced iteration budget.
+  - **Narrow warm-start window**: `fit(x, warm_start_k=..., k_search_radius=..., max_iter_override=...)` exhaustively checks `[max(bound_min, warm_start_k - r), min(bound_max, warm_start_k + r)]` (clamped to `_compute_k_range(n)`) with a reduced iteration budget.
+  - Supports `silhouette_sample_size` and the same `bound_min > bound_max` single-cluster fallback (`best_k=1`, `best_score=-1.0`).
 
 ### 3. `StreamingClusterTracker` (`streaming_cluster_tracker.py`)
 Owns all per-layer temporal state for a continuously evolving position stream:
@@ -58,7 +60,7 @@ If `k_max - k_min <= 10`, every integer `k` in `[k_min, k_max]` is evaluated exh
 ## Streaming Data Flow
 
 ```
-positions (np.ndarray, [N, D])
+positions (np.ndarray | torch.Tensor, [N, D])
        │
        ▼
   _drift(positions) vs drift_threshold
@@ -97,9 +99,9 @@ They can be composed: `StreamingClusterTracker` stabilizes online clustering, an
 
 ## Performance Considerations
 
-- **Distance precomputation (`precompute_distances=True`)**: allocates an `(N, N)` float32 matrix (~400 MB for `N = 10,000`). Set `precompute_distances=False` for large `N`.
-- **Silhouette bottleneck**: `sklearn.metrics.silhouette_score` is $O(N^2)$ per evaluated `K`. Narrowing `[k_min, k_max]` or using `StreamingClusterTracker` warm-starts significantly reduces wall time.
-- **Historical audit**: see [`reports/modularcluster_analysis.md`](file:///home/cesare/Projects/PositronixLab/reports/modularcluster_analysis.md) for module review notes.
+- **Distance precomputation (`precompute_distances=True`)**: allocates an `(N, N)` float32 matrix (~400 MB for `N = 10,000`). Set `precompute_distances=False` or pass `silhouette_sample_size < N` (which automatically disables distance-matrix precomputation) for large `N`.
+- **Silhouette bottleneck**: `sklearn.metrics.silhouette_score` is $O(N^2)$ per evaluated `K`. Pass `silhouette_sample_size` to subsample silhouette evaluation, narrow `[k_min, k_max]`, or use `StreamingClusterTracker` warm-starts to reduce wall time.
+- **Historical audit**: see [`reports/open/modularcluster_analysis.md`](file:///home/cesare/Projects/PositronixLab/reports/open/modularcluster_analysis.md) for module review notes.
 
 ---
 

@@ -31,7 +31,7 @@ msg ──► extractor ──► [(key, value)] ──► _as_tensor() ──�
 
 | File | Contents |
 |---|---|
-| `positronixlab/stats/__init__.py` | Empty package marker (import from submodules directly) |
+| `positronixlab/stats/__init__.py` | Re-exports all 13 public symbols (`PROCESSORS`, `REDUCERS`, `DisplacementFilter`, `DisplacementReducer`, `EmaReducer`, `LastReducer`, `MeanReducer`, `OverallProcessor`, `Processor`, `Reducer`, `Stream`, `UmapProcessor`, `WindowReducer`) |
 | `positronixlab/stats/common.py` | Tensor/numpy conversion helpers (`_as_tensor`, `_to_np`) |
 | `positronixlab/stats/filter.py` | `DisplacementFilter`: standalone spatial displacement gate |
 | `positronixlab/stats/reducer.py` | `Reducer` ABC + `Last/Ema/Mean/Window/Displacement` reducers, `REDUCERS` registry |
@@ -48,7 +48,7 @@ msg ──► extractor ──► [(key, value)] ──► _as_tensor() ──�
 
 Converts `value` to a **detached float32** `torch.Tensor`:
 - `torch.Tensor` → `value.detach().to(torch.float32)`
-- non-empty `list`/`tuple` whose first element is a `torch.Tensor` → stacks elements reshaped to `()` (0-D scalars)
+- non-empty `list`/`tuple` whose first element is a `torch.Tensor` → converts elements recursively via `_as_tensor`; if every element has `numel() == 1`, stacks them reshaped to `()` (0-D scalars), otherwise stacks them directly via `torch.stack(tensors)`
 - anything else → `torch.as_tensor(np.asarray(value, dtype=np.float32))`
 
 > **Warning:** `_as_tensor` does **not** guarantee a copy. If `value` is already
@@ -67,16 +67,13 @@ for tensors; `np.array(value)` otherwise), decoupled from the input buffer.
 
 ### `DisplacementFilter(threshold: float = 0.5, method: str = "max")`
 
-Standalone event-driven spatial gate. Keeps a per-key reference keyframe tensor
-and signals emission when L2 displacement crosses `threshold`.
+Standalone event-driven spatial gate. Validates `method in ("max", "rms")` in `__init__` (raising `ValueError` otherwise), keeps a detached per-key reference keyframe tensor, and signals emission when L2 displacement crosses `threshold`.
 
 | Method | Description |
 |---|---|
-| `check_and_update(key: str, value: torch.Tensor) -> bool` | Returns `True` (and updates keyframe) on first call, shape change, or when displacement `> threshold`; `False` otherwise. `method="max"` uses max per-row L2 norm (`dim=-1`); any other value uses RMS across rows. |
+| `check_and_update(key: str, value: torch.Tensor) -> bool` | Returns `True` (and stores `value.detach().clone()` as keyframe) on first call, shape change, or when displacement `> threshold`; returns `False` for empty tensors (`value.numel() == 0`) or sub-threshold movement. `method="max"` uses max per-row L2 norm (`dim=-1`); `"rms"` uses RMS across rows. |
 
-> **Caveats:** Not wired into `Stream` (duplicates `DisplacementReducer`). Does
-> not validate `method` in `__init__`, does not `.detach()` stored keyframes,
-> and is not internally locked.
+> **Note:** Not wired into `Stream` (standalone counterpart to `DisplacementReducer`) and not internally locked.
 
 ---
 
@@ -102,8 +99,8 @@ built-in reducers clone input tensors before storing them.
 | `LastReducer` | — | Pure decimation: keeps only the latest cloned tensor per key. | No (rely on `Stream._lock`) |
 | `EmaReducer` | `alpha: float = 0.3` | Exponential moving average (`s = (1 - alpha) * s + alpha * value`). Resets on shape change. | No (rely on `Stream._lock`) |
 | `MeanReducer` | — | Block arithmetic mean of all values received since the last `drain()`. Resets on shape change and clears state in `_after_drain`. | Yes (`self._lock`) |
-| `WindowReducer` | `maxlen: int = 200` | Rolling `deque(maxlen=maxlen)` of cloned values; emits `torch.stack(...)` of shape `[n, ...]`. Suitable for scalar/small metrics, **not** positions. | No (rely on `Stream._lock`) |
-| `DisplacementReducer` | `threshold: float = 0.5`, `method: str = "max"` | Spatial gating: emits on init, shape change, or when L2 displacement (`"max"` or `"rms"`, validated in `__init__`) from last keyframe exceeds `threshold`. Drops `_pending[key]` in `_after_drain`. | Yes (`self._lock`) |
+| `WindowReducer` | `maxlen: int = 200` | Rolling `deque(maxlen=maxlen)` of cloned values; emits `torch.stack(...)` of shape `[n, ...]`. Resets deque on shape change; no-op when `maxlen <= 0`. Suitable for scalar/small metrics, **not** positions. | No (rely on `Stream._lock`) |
+| `DisplacementReducer` | `threshold: float = 0.5`, `method: str = "max"` | Spatial gating: emits on init, shape change, or when L2 displacement (`"max"` or `"rms"`, validated in `__init__`) from last keyframe exceeds `threshold` (ignores empty tensors after init). Drops `_pending[key]` in `_after_drain`. | Yes (`self._lock`) |
 
 ### Registry
 
@@ -145,17 +142,17 @@ UmapProcessor(
 ```
 
 Per-layer UMAP 2D projection with warm-start updates (internally locked via `self._lock`):
-1. **Collection phase**: Buffers `n_samples` snapshots per layer. If feature dimensions (`shape[1:]`) change during collection, the buffer is cleared.
-2. **Initial fit**: Concatenates buffered snapshots, fits a `UMAP` mapper with `init="spectral"` and `n_neighbors = clamp(int(sqrt(num_neurons)), min_neighbors, max_neighbors)`, transforms all buffered snapshots, stores the last frame's 2D coordinates in `_last_2d[layer]`, and emits one message `{"key": layer, "value": tensor_2d, "index": i}` per buffered snapshot.
-3. **Streaming warm-start phase**: For each subsequent frame, creates a new `UMAP` instance anchored with `init=_last_2d[layer]`, runs `fit_transform(pts)`, updates `_last_2d[layer]`, and emits `{"key": layer, "value": tensor_2d, "index": i}`.
+1. **Collection phase**: Buffers `n_samples` snapshots per layer (automatically calling `t.detach().cpu().numpy()`). If feature dimensions (`shape[1:]`) change during collection, the buffer is cleared.
+2. **Initial fit**: Concatenates buffered snapshots, fits a `UMAP` mapper with `init="spectral"` and `n_neighbors = min(clamp(int(sqrt(num_neurons)), min_neighbors, max_neighbors), num_neurons - 1)` (or `1` if `num_neurons <= 1`), transforms all buffered snapshots, stores the last frame's 2D coordinates in `_last_2d[layer]`, and emits one message `{"key": layer, "value": tensor_2d, "index": i}` per buffered snapshot.
+3. **Streaming warm-start phase**: For each subsequent frame, creates a new `UMAP` instance anchored with `init=_last_2d[layer]` (falling back to `init="spectral"` if `num_neurons` changed), runs `fit_transform(pts)`, updates `_last_2d[layer]`, and emits `{"key": layer, "value": tensor_2d, "index": i}`.
 
 Cluster centroids are **not** projected via `UMAP.transform()`; instead use `centroids_2d(layer, labels)`.
 
 | Method | Description |
 |---|---|
-| `process(items) -> List[Dict[str, Any]]` | Ingest CPU tensors `{layer: [N, D]}` and return emitted 2D frames. |
+| `process(items) -> List[Dict[str, Any]]` | Ingest tensors `{layer: [N, D]}` (auto-detached/moved to CPU NumPy) and return emitted 2D frames. |
 | `ready(layer: str) -> bool` | Whether the layer has completed initial UMAP fit. |
-| `last_index(layer: str) -> int` | Last emitted step index (`max(steps - 1, 0)`). |
+| `last_index(layer: str) -> int` | Last emitted step index (`_steps.get(layer, 0) - 1`, i.e., `-1` before any frame is emitted). |
 | `centroids_2d(layer: str, labels: np.ndarray) -> Optional[np.ndarray]` | 2D cluster centroids computed as the mean of member neurons' latest 2D positions, ordered by `np.unique(labels)`. Returns `None` if not ready or if `labels` length mismatches. |
 | `progress() -> Dict[str, Any]` | `{"required": n_samples, "layers": {layer: collected_count}}`. |
 | `collecting() -> Dict[str, List[np.ndarray]]` | Shallow copy of snapshots currently buffered per layer. |
@@ -164,7 +161,7 @@ Cluster centroids are **not** projected via `UMAP.transform()`; instead use `cen
 
 Pass-through of all `items` plus one extra message:
 `{"topic": self.topic, "key": self.key, "value": torch.stack(list(self._latest.values())).mean(0)}`
-representing the mean across the latest known value of every key seen so far (e.g. average spaceloss across layers). Not internally locked; requires non-empty `_latest` and matching tensor shapes/devices across keys.
+representing the mean across the latest known value of every key seen so far (e.g. average spaceloss across layers). Returns `[]` when `_latest` is empty (e.g. empty `items` before any key has been seen). Not internally locked; requires matching tensor shapes/devices across keys.
 
 ### Registry
 
@@ -206,7 +203,7 @@ Methods:
 
 | Method | Description |
 |---|---|
-| `ingest(msg: Dict[str, Any]) -> None` | **Hot path** (receive thread): runs `extract(msg)`; if truthy, folds each `(key, _as_tensor(value))` into `self.reducer` and increments `_count` under `self._lock`. |
+| `ingest(msg: Dict[str, Any]) -> None` | **Hot path** (receive thread): runs `extract(msg)`; if truthy, folds each `(key, _as_tensor(value))` into `self.reducer` under `self._lock` and increments `_count` only when at least one item was yielded and `self.reducer._dirty` is non-empty (so suppressed `DisplacementReducer` updates do not increment `_count`). |
 | `due(now: float) -> bool` | Returns `True` if `_count > 0` and either `every_n` is reached or `interval_s` has elapsed since `_last_emit`. |
 | `drain() -> Tuple[Dict[str, torch.Tensor], int]` | Under `self._lock`, drains dirty keys from `self.reducer`, resets `_count` to 0, updates `_last_emit = time.monotonic()`, and returns `(blocks, n_ingested)`. |
 

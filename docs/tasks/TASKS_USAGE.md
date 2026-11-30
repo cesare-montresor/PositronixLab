@@ -33,9 +33,10 @@ atlas_masks = atlas.discover_subtasks(
 # Evaluate with task-aware accuracy (supports both integer and multi-digit modes)
 from positronixlab.tasks import make_accuracy_fn, resolve_subtask_criterion
 
+add_mask = atlas_masks["add"]
 acc_fn = make_accuracy_fn(dp, subtask="add")
 criterion = resolve_subtask_criterion(dp, subtask="add")
-with MaskApplier(model, add_mask, mode="retain"):
+with MaskApplier(model, add_mask, mode="retain", bias_mode="keep"):
     retained_acc = acc_fn(model, dp.get_subtask("add").test_loader())
 
 with MaskApplier(model, add_mask, mode="zero_ablate"):
@@ -115,6 +116,37 @@ report = bench.compare_methods(
 print(report.summary_metrics())
 report.save_json("/tmp/benchmark_report.json")
 report.save_csv("/tmp/benchmark_report.csv")
+```
+
+For Lepori-style 6-split compositional ablations, use `CompositionalAblationBenchmark` (and optionally wrap a discoverer in `UntrainedModelBaseline` for the `Random_Configs` control):
+
+```python
+from positronixlab.tasks import (
+    CompositionalAblationBenchmark,
+    UntrainedModelBaseline,
+    compute_mask_sharing,
+    evaluate_half_mask_control,
+)
+
+comp_bench = CompositionalAblationBenchmark(modes=("retain", "zero_ablate", "complement_sampled"))
+comp_report = comp_bench.run(
+    model,
+    dp,
+    discoverers={"atlas": atlas, "untrained_csordas": UntrainedModelBaseline(csordas, seed=0)},
+)
+sharing = compute_mask_sharing(atlas_masks)
+half_ctrl = evaluate_half_mask_control(model, atlas_masks["add"], test_loaders["add"])
+```
+
+You can also run multi-method benchmarks directly from the CLI:
+
+```bash
+.venv/bin/python -m positronixlab.tasks.benchmark_cli \
+  --dataset csordas:add_mul \
+  --model csordas:mlp \
+  --methods atlas,csordas,random \
+  --modes retain,zero_ablate,complement_sampled \
+  --output-dir /tmp/bench_out
 ```
 
 ---

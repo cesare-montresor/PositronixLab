@@ -35,10 +35,10 @@ TemplateBase (search space + fixed constants + constraints)
 
 | File | Contents |
 | :--- | :--- |
-| `positronixlab/nas/__init__.py` | Public re-exports (`Experiment`, `MetricValue`, `TrialConfig`, `TrialPipeline`, `TrialResult`, `is_oom_error`) |
+| `positronixlab/nas/__init__.py` | PEP 562 lazy `__getattr__` re-exports (`Experiment`, `MetricValue`, `TrialConfig`, `TrialPipeline`, `TrialResult`, `is_oom_error`) so importing `TrialConfig`/`TrialPipeline` avoids eagerly importing Ax/BoTorch |
 | `positronixlab/nas/trial_config.py` | `TrialConfig(PipelineConfig)` and `from_trial(...)` factory |
 | `positronixlab/nas/trial_pipeline.py` | `TrialPipeline(Pipeline)`, `TrialResult`, `MetricValue`, `is_oom_error` |
-| `positronixlab/nas/experiment.py` | `Experiment[TConfig]` orchestration loop, SQLite resume, warm-start, exports |
+| `positronixlab/nas/experiment.py` | `Experiment[TConfig]` orchestration loop, SQLite resume, warm-start, exports (raises actionable `ImportError` with `pip install 'positronixlab[nas]'` if `ax-platform>=1.3` is missing) |
 | `docs/nas/ax_best_practices.md` | Ax 1.3 guardrails and capability decision tree |
 | `docs/nas/ax_reference_guide.md` | Detailed Ax 1.3 API reference (`§1`–`§12`) |
 
@@ -120,7 +120,7 @@ Abstract `parallelazy`-backed pipeline specialized for NAS trials:
 - **`extract_metrics(env: Dict[str, Any]) -> Dict[str, MetricValue]`**: Defaults to parsing `env[self.METRICS_ENV_KEY]` (`"metrics"`). Override for custom layouts.
 - **`extract_metadata(env: Dict[str, Any]) -> Dict[str, Any]`**: Optional hook for `result.json` metadata.
 - **`extract_effective_overrides(env: Dict[str, Any]) -> Dict[str, Any]`**: Optional hook for `effective_config.yaml`.
-- **`execute(timeout_sec=None, poll_interval=None, parallel_plugins=None, terminate_on_error=None) -> TrialResult`**: Runs `setup() -> run() -> wait() -> extract_*() -> shutdown()` (guaranteed via `finally`), returning a classified `TrialResult`.
+- **`execute(timeout_sec=None, poll_interval=None, parallel_plugins=None, terminate_on_error=None) -> TrialResult`**: Runs `setup() -> run() -> wait()` inside `ResourceMonitor(device=config.device)`, then `extract_*() -> shutdown()` (guaranteed via `finally`), returning a classified `TrialResult`. On completion, automatically populates `result.metadata` (via `setdefault`) with `trial_duration_sec`, `trial_peak_rss_mb`, and `trial_peak_vram_mb`, aggregating any per-worker peaks published in `env["telemetry"]` or `env["worker_telemetry"]` (`peak_rss_mb` / `peak_vram_mb`).
 
 ---
 
@@ -153,12 +153,15 @@ Experiment(
     oom_backoff_sec: float = 15.0,
     oom_final_status: str = "abandoned",
     reconcile_running: str = "fail",
-    random_seed: Optional[int] = None,
+    random_seed: int | None = None,
+    max_consecutive_failures: int | None = 10,
 )
 ```
 
+- When `initialization_budget` is `None` and `parallel_init > 1`, `Experiment` auto-sizes `initialization_budget = max(5, parallel_init)` and sets `allow_exceeding_initialization_budget=True` on Ax's generation strategy.
+
 Key methods:
-- **`run(n_trials: int, fixed_parameters: Optional[Dict[str, Any]] = None)`**: Runs (or resumes) until `n_trials` trials reach `COMPLETED`, `ABANDONED`, or `EARLY_STOPPED`, exporting `summary.csv` after each batch and `best/` on finish.
+- **`run(n_trials: int, fixed_parameters: dict[str, Any] | None = None)`**: Runs (or resumes) until `n_trials` trials reach `COMPLETED`, `ABANDONED`, or `EARLY_STOPPED`, exporting `summary.csv` after each batch and `best/` on finish. Tracks consecutive failed trials across batches (resetting to `0` whenever any trial in a batch reaches `COMPLETED`, otherwise adding `len(trials_batch)`) and raises `RuntimeError` if `max_consecutive_failures` is reached (`None` disables the guard).
 - **`warm_start_from(prior_db_path: str, prior_experiment_name: str, filter_fn=None) -> int`**: Attaches completed trials from another SQLite Ax experiment as warm-start observations.
 - **`get_best(use_model_predictions: bool = False)`**: Dispatches to `get_pareto_frontier()` for multi-objective (`"," in objective`) or `get_best_parameterization()` for single-objective.
 - **`export_summary() -> str`**: Writes `<exp_dir>/summary.csv`.
@@ -166,5 +169,6 @@ Key methods:
 
 ## Known Constraints & Caveats
 
+- **Optional dependency**: `Experiment` requires `ax-platform>=1.3` (`pip install 'positronixlab[nas]'`). Because `positronixlab.nas` uses PEP 562 lazy exports, `TrialConfig` and `TrialPipeline` can be imported without Ax installed.
 - **SQLAlchemy global singleton**: Ax binds `SESSION_FACTORY` process-globally. Avoid interleaving writes across two live `Experiment` objects pointing to different SQLite files in the same process.
-- See [`reports/nas_analysis.md`](file:///home/cesare/Projects/PositronixLab/reports/nas_analysis.md) for historical audit notes.
+- See [`reports/open/nas_analysis.md`](file:///home/cesare/Projects/PositronixLab/reports/open/nas_analysis.md) for historical audit notes.

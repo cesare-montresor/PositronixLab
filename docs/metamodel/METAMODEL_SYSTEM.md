@@ -54,19 +54,19 @@ Composable dataclass inheriting `BaseConfig` (`signature()`, `to_dict()`, `to_ya
 | Identity | `name` (inherited) | `str` | `"default_config"` | Config identifier. |
 | Task & Loss | `task` | `str` | `"classification"` | One of `"classification"`, `"regression"`, `"autoencoder"`. |
 | | `criterion_type` | `str` | `"cross_entropy"` | Loss key consumed by `MetaCriterion`. |
-| | `model_type` | `str` | `"fc"` | Backbone layer type (`"fc"`, `"cnn"`, `"decnn"`). |
+| | `model_type` | `str` | `"fc"` | Backbone layer type (`"fc"`, `"cnn"`, `"decnn"`, `"rnn"`). |
 | Input Stage | `input_data_shape` | `int` | `784` | Input feature count (FC) or input channels (CNN). |
 | | `input_hidden_dim` | `int` | `32` | Output width of the first input block. |
 | | `input_num_layers` | `int` | `2` | Number of blocks in `nn_input`. |
 | | `input_reduce_every` | `int` | `0` | Halve width every `k` layers when `k > 1` and `layer_num % k == 0`. |
-| | `input_dropout_every` | `int` | `0` | Dropout cadence (`0` applies dropout on layer 0; `> 0` every `k` layers; `< 0` disables). |
+| | `input_dropout_every` | `int` | `0` | Dropout cadence (`> 0` applies every `k` layers; `<= 0` disables). |
 | | `input_batch_norm` | `bool` | `True` | Include normalization in input blocks. |
 | | `input_residual` | `bool` | `True` | Wrap non-first input blocks in `ResNet` when `in_dim == out_dim`. |
 | Output Stage | `output_data_shape` | `int` | `10` | Final output dimension (classes / regression targets). |
-| | `output_hidden_dim` | `int` | `32` | Intended hidden width for output blocks (see Known Limitations). |
+| | `output_hidden_dim` | `int` | `32` | Hidden width for the first output block when `output_num_layers >= 2`. |
 | | `output_num_layers` | `int` | `2` | Number of blocks in `nn_output` (ignored for `"autoencoder"`, which mirrors `input_num_layers`). |
 | | `output_reduce_every` | `int` | `-1` | Halve width every `k` layers when `k > 1` and `(layer_num + 1) % k == 0`. |
-| | `output_dropout_every` | `int` | `0` | Dropout cadence for output blocks. |
+| | `output_dropout_every` | `int` | `0` | Dropout cadence for output blocks (`> 0` every `k` layers; `<= 0` disables). |
 | | `output_batch_norm` | `bool` | `True` | Include normalization in output blocks. |
 | | `output_residual` | `bool` | `True` | Wrap non-last output blocks in `ResNet` when `in_dim == out_dim`. |
 | Shared Block | `activation` | `str` | `"relu"` | One of `"relu"`, `"sigmoid"`, `"tanh"`, `"leaky_relu"`. |
@@ -86,7 +86,7 @@ Minimal base class fulfilling the `DeeplearningBase` / `DeeplearningTrain` contr
 | `__init__` | `(name: str = None, device = None)` | Sets `self.name`, `self.timestamp`, `self.basepath = None`, and `self.device` (defaults to CUDA if available, else CPU). |
 | `model_path` | `(path = None) -> str` | Resolves absolute path to `<basepath>/<name>.pth` or `./checkpoint/<name>.pth` when `path` is `None`. |
 | `save` | `(path = None) -> str` | Saves `state_dict()` to resolved path (creates parent dirs). |
-| `load` | `(path) -> Optional[str]` | Loads `state_dict()` with `weights_only=True` if file exists; returns `None` otherwise. |
+| `load` | `(path = None) -> Optional[str]` | Loads `state_dict()` with `weights_only=True` if file exists (resolving via `model_path(path)`); returns `None` otherwise. |
 
 ### `MetaModel(BaseModel)`
 
@@ -95,17 +95,17 @@ Configurable 3-stage model (`nn_input -> nn_latent -> nn_output`) with an embedd
 | Member | Description |
 |---|---|
 | `TASK_LIST` | `['classification', 'regression', 'autoencoder']` |
-| `LAYER_TYPES` | `{'fc': nn.Linear, 'cnn': nn.Conv2d, 'decnn': nn.ConvTranspose2d, 'rnn': nn.RNN, 'transformer': nn.TransformerEncoder}` (only `'fc'`, `'cnn'`, `'decnn'` are implemented in `block_layer`). |
-| `__init__(name, config, device=None)` | Builds `criterion`, `nn_input`, `nn_latent`, `nn_output`, then calls `to_gpu()`. |
+| `LAYER_TYPES` | `{'fc': nn.Linear, 'cnn': nn.Conv2d, 'decnn': nn.ConvTranspose2d, 'rnn': nn.RNN, 'transformer': nn.TransformerEncoder}` (`'fc'`, `'cnn'`, `'decnn'`, and `'rnn'` are implemented in `block_layer`). |
+| `__init__(name, config, device=None)` | Builds `criterion`, `nn_input`, `nn_latent`, `nn_output`, then moves to `device` if provided, else calls `to_gpu()`. |
 | `forward(x)` | Passes `x` through `nn_input -> nn_latent -> nn_output`. |
 | `loss(x, y, y_hat)` | Delegates to `self.criterion.loss(x, y, y_hat)`. |
 | `to_gpu(num=None)` / `to_cpu()` | Moves parameters and updates `self.device`. |
 | `build_model()` | Validates `task`/`model_type`, creates `MetaCriterion`, and builds all three stages. |
 | `last_layer()` / `last_layer_size()` | Inspects the most recently added layer in `nn_output` (falling back to `nn_input`). |
-| `layer_size(layer)` | Returns `(in_dim, out_dim)` for `nn.Linear` and `nn.Conv{1,2,3}d`. |
+| `layer_size(layer)` | Returns `(in_dim, out_dim)` for `nn.Linear`, `nn.Conv{1,2,3}d`, `nn.ConvTranspose{1,2,3}d`, and `nn.RNN`/`nn.LSTM`/`nn.GRU`. |
 | `get_model_size() -> float` | Total parameter + buffer memory in MB. |
-| `nmum_fop() -> int` | Rough MAC/parameter count across `Linear` and `Conv*d` layers (note typo in method name). |
-| `print()` | Calls `torchsummary.summary(...)` and prints model size. |
+| `nmum_fop() -> int` | Rough MAC/parameter count across `nn.Linear`, `nn.Conv{1,2,3}d`, and `nn.RNN`/`nn.LSTM`/`nn.GRU` layers (note typo in method name). |
+| `print()` | Lazy-imports `torchsummary.summary(...)` (optional dependency) and prints model size. |
 
 ### `ResNet(nn.Module)`
 
@@ -149,12 +149,6 @@ Builds a `torchvision.transforms.Compose` pipeline from a list of string keys an
 
 ## Known Limitations & Caveats
 
-See [`reports/metamodel_analysis.md`](file:///home/cesare/Projects/PositronixLab/reports/metamodel_analysis.md) for the complete defect catalog. Key current caveats:
+See [`reports/open/metamodel_analysis.md`](file:///home/cesare/Projects/PositronixLab/reports/open/metamodel_analysis.md) for historical audit notes. Key current caveat:
 
-- **`MetaModel.__init__` ignores `device`**: always invokes `to_gpu()` on construction; call `model.to_cpu()` explicitly for CPU execution.
-- **`output_num_layers=1`**: sets output dimension to `input_hidden_dim` instead of `output_data_shape` (use `output_num_layers >= 2`).
-- **`output_hidden_dim` is unused**: the first output block uses `input_hidden_dim`.
-- **Final output block applies activation & batch norm**: be aware that `nn_output`'s last layer currently includes `activation` and `batch_norm`.
-- **`dropout_every=0`**: enables dropout on layer 0 rather than disabling it; pass `-1` to disable dropout.
-- **CNN classification/regression & multi-layer CNN autoencoders**: currently broken (missing flatten + `BatchNorm2d` after `Linear` for classification/regression; `layer_size` lacks `ConvTranspose2d` for multi-layer CNN autoencoders).
-- **`MetaMetric.custom_metric`**: instance dict shadows the `custom_metric(name, fn)` method.
+- **Final output block applies activation & batch norm**: be aware that `nn_output`'s last layer currently includes `activation` and `batch_norm` (when `output_batch_norm=True`).

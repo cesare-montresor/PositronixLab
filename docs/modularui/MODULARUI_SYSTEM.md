@@ -28,7 +28,7 @@ Thread-safe Dash / Plotly / Cytoscape view layer for live monitoring of Positron
 
 | File | Contents |
 |---|---|
-| `positronixlab/modularui/__init__.py` | Empty package marker (import from submodules directly). |
+| `positronixlab/modularui/__init__.py` | PEP 562 lazy `__getattr__` exporting 17 public symbols (`ModularUI`, `UILocks`, `HomeLayout`, `DashboardLayout`, `Panel`, `Widget`, `Container`, `Title`, `ExpandableSection`, `VarsDisplay`, `ConfigOverlay`, `ModelDAGDisplay`, `MetricRow`, `SpaceLossRow`, `GroupedChartsDisplay`, `LayerBoardDisplay`, `loss_then_accuracy_first`); raises an actionable `ImportError` (`pip install 'positronixlab[ui]'`) if optional UI extras are missing. |
 | `positronixlab/modularui/modularui.py` | `UILocks` (frozen dataclass of `threading.Lock`s), `_to_numpy`, and `ModularUI` (store + Werkzeug/Dash server). |
 | `positronixlab/modularui/layouts.py` | `HomeLayout` (5-panel dashboard page layout & callback wiring) and `_BoundWidget`. |
 | `positronixlab/modularui/docks.py` | `Panel` (card with collapse/maximize header buttons) and `DashboardLayout` (static 3-column CSS Grid). |
@@ -51,7 +51,7 @@ Thread-safe Dash / Plotly / Cytoscape view layer for live monitoring of Positron
 | `locks.stats` | `stats` (per-layer activation counts `[c_on, c_off]`) |
 | `locks.observed_layers` | `observed_layers` |
 | `locks.metrics` | `series` (`family -> layer_id -> label -> deque[float]`) |
-| `locks.positions` | `positions_plot`, `_position_last_index`, `position_progress`, `cluster_history` |
+| `locks.positions` | `positions_plot`, `_position_indices`, `_position_last_index`, `position_progress`, `cluster_history` |
 | `locks.spaceloss` | *(Unused legacy field; spaceloss is stored in `series` under `locks.metrics`.)* |
 
 ---
@@ -69,13 +69,18 @@ series[family][layer_id][label] -> deque(maxlen=metrics_maxlen)
 
 ### 2. Position Timeline & Cluster Synchronization
 - `positions_plot[layer_id]` holds a rolling `deque(maxlen=positions_maxlen)` of `(N, 2)` NumPy arrays.
-- `_position_last_index[layer_id]` tracks the absolute timeline index of the most recent step. The first retained step's absolute index is computed as:
-  `offset = last_index - len(window) + 1`.
+- `_position_indices[layer_id]` holds a parallel `deque(maxlen=positions_maxlen)` storing the exact absolute timeline index of each retained step (supporting non-contiguous / sparse indices without drift). `_position_last_index[layer_id]` tracks the newest absolute index for auto-incrementing when `index=None`.
 - `cluster_history[layer_id]` holds a rolling `deque(maxlen=cluster_maxlen)` of snapshots:
   `{"position_index", "labels", "best_k", "best_score", "centroids"}`.
-- `get_cluster_for_index(layer_id, relative_index)` converts `relative_index` to `absolute = relative_index + offset` and uses `bisect_right` to return the most recent snapshot at or before `absolute`.
+- `get_position_frame(layer_id, target_index=None)` atomically fetches `(points, abs_index, cluster_snapshot, n_steps, rel_index)` under a single `locks.positions` acquisition (selecting the latest step when `target_index is None`, or clamping `target_index` to `[0, n_steps - 1]`).
+- `get_cluster_for_index(layer_id, position_index)` resolves the exact absolute index via `_position_indices[layer_id][position_index]` (falling back to `position_index + offset`) and uses `bisect_right` to return the most recent snapshot at or before `absolute`.
 
-### 3. Model DAG & Dynamic Vars
+### 3. Server Lifecycle
+- `run()` creates a threaded Werkzeug server (`make_server(host, port, app.server, threaded=True)`), starts `serve_forever` in a daemon thread (`self.server_thread`), enables Dash dev tools if `debug=True`, and opens the browser if `open_browser=True`.
+- `is_running() -> bool` returns `True` iff `self.server_thread is not None and self.server_thread.is_alive()`.
+- `stop()` calls `self.server.shutdown()` and `self.server.server_close()` to release the listening socket, joins `self.server_thread` (`timeout=5`), and resets both `self.server` and `self.server_thread` to `None`.
+
+### 4. Model DAG & Dynamic Vars
 - `model_graph`: `{"nodes": {node_id: {"class_name": ...}}, "edges": [{"source": ..., "target": ...}]}` with a version counter `model_graph_version`.
 - `dynamic_vars`: arbitrary key/value metadata (e.g. `"epoch": (current, total)`, `"metrics_history"`), each with a per-key monotonic version in `dynamic_vars_version`.
 - `trial_config`: flat dict (or object with `.to_dict()`) rendered in `ConfigOverlay`.

@@ -1,11 +1,13 @@
 # Utils Usage Guide
 
-Because `positronixlab/utils/__init__.py` is currently empty, import functions from `positronixlab.utils.utils` (or import the submodule as `from positronixlab.utils import utils`):
+`positronixlab.utils` re-exports all 25 public symbols (23 utility functions plus `ResourceMonitor` and `ResourceSnapshot`) directly from the package root:
 
 ```python
-from positronixlab.utils import utils
-from positronixlab.utils.utils import (
+from positronixlab.utils import (
+    ResourceMonitor,
+    ResourceSnapshot,
     assert_tensor,
+    atomic_write_json,
     camel_to_kebab,
     camel_to_snake,
     f1s_from_truth_table,
@@ -18,6 +20,7 @@ from positronixlab.utils.utils import (
     set_best,
     signature_settings,
     suppress_output,
+    to_plain_python,
     truth_table_from_cm,
 )
 ```
@@ -50,17 +53,15 @@ t2 = safe_tensor([1, 2, 3])        # tensor([1, 2, 3])
 t3 = safe_tensor(torch.tensor(7))  # tensor([7])
 ```
 
-### Inspecting Floating-Point Tensors
-Pass `debug=True` explicitly (mutating `utils.debug` does not affect the default argument):
+### Inspecting Tensors
+Pass `debug=True` explicitly, or toggle `positronixlab.utils.utils.debug = True` at runtime (resolved dynamically when `debug=None`). `check_tensor()` raises `ValueError` on NaN/Inf, and `info_tensor()` safely handles empty, integer, and boolean tensors as well as floating-point tensors:
 
 ```python
-from positronixlab.utils.utils import info_tensor, check_tensor
+from positronixlab.utils import info_tensor, check_tensor
 
 info_tensor(torch.randn(3, 3), name="weights", debug=True)
 check_tensor(torch.randn(3, 3), name="weights", debug=True)
 ```
-
-> **Note:** `info_tensor()` requires non-empty floating-point (or complex) tensors because it calls `.min()` and `.mean()`.
 
 ---
 
@@ -70,20 +71,26 @@ check_tensor(torch.randn(3, 3), name="weights", debug=True)
 ```python
 seed_everything(42)
 ```
-> **Note:** `seed_everything()` currently leaves `torch.backends.cudnn.benchmark = True`. For strict CUDA determinism, follow it with `torch.backends.cudnn.benchmark = False` and `torch.cuda.manual_seed_all(42)`.
+Seeds Python `random`, `PYTHONHASHSEED`, NumPy, PyTorch CPU and `torch.cuda.manual_seed_all(42)`, and configures `torch.backends.cudnn.deterministic = True` and `torch.backends.cudnn.benchmark = False`.
 
 ### Hashing Config Dictionaries
 ```python
-sig = signature_settings({"lr": 1e-3, "layers": [64, 32]}, algo="sha256")
+from pathlib import Path
+import torch
+
+sig = signature_settings(
+    {"lr": 1e-3, "layers": [64, 32], "path": Path("runs/a"), "dtype": torch.float32},
+    algo="sha256",
+)
 ```
-Key ordering does not affect the digest (`sort_keys=True`), and all values must be JSON-serializable.
+Key ordering does not affect the digest (`sort_keys=True`). In addition to standard JSON types, `signature_settings()` deterministically serializes `Path`, `np.generic`, `np.ndarray`, `torch.dtype`, `torch.device`, dataclass instances, and `set`/`frozenset`.
 
 ### Hashing PyTorch Models
 ```python
 import torch.nn as nn
 
 model = nn.Sequential(nn.Linear(4, 8), nn.ReLU(), nn.Linear(8, 2))
-digest = model_hash(model)  # SHA-256 hex digest of sorted state_dict keys, shapes, dtypes, and bytes
+digest = model_hash(model)  # SHA-256 hex digest of sorted state_dict keys, shapes, dtypes, bytes (and repr for non-tensor entries)
 ```
 
 ---
@@ -128,17 +135,34 @@ Supported formats for round-trip `save_data()` / `load_data()` (case-insensitive
 ```python
 save_data("artifacts/metrics.json", {"epoch": 5, "loss": 0.123})
 metrics = load_data("artifacts/metrics.json")
+missing = load_data("artifacts/missing.json", default={})  # returns {} instead of FileNotFoundError
 
 save_data("artifacts/config.yaml", {"lr": 1e-3, "epochs": 10})
 cfg = load_data("artifacts/config.yaml")
 
 save_data("artifacts/weights.pt", {"w": torch.ones(2, 2)})
 weights = load_data("artifacts/weights.pt")  # defaults to weights_only=True; override via **kwargs
+
+# Atomic JSON write (PID-scoped temp file + fsync + os.replace) and tensor/ndarray normalization:
+plain = to_plain_python({"loss": torch.tensor(0.25), "acc": np.float32(0.91)})
+atomic_write_json("artifacts/summary.json", plain)
 ```
 
 ---
 
-## 5. Process & Output Utilities
+## 5. Process, Telemetry & Output Utilities
+
+### Measuring Wall-Clock Time, CPU RSS & CUDA VRAM (`ResourceMonitor`)
+```python
+from positronixlab.utils import ResourceMonitor
+
+with ResourceMonitor(device="cuda:0") as mon:
+    # run training step or trial...
+    pass
+
+snap = mon.snapshot  # ResourceSnapshot(wall_time_sec, peak_rss_mb, peak_vram_mb, current_vram_mb)
+print(snap.to_dict())
+```
 
 ### Suppressing Native C/C++ Output (e.g. FAISS warnings)
 ```python
@@ -147,11 +171,11 @@ import os
 with suppress_output(stderr=True):
     os.write(2, b"noisy native library warning\n")
 ```
-If suppressing Python `print()` on `stdout` (`stderr=False`), flush `sys.stdout` inside the block before exiting so buffered text is written to `/dev/null` rather than leaking after restoration.
+`suppress_output()` is thread-safe and re-entrant (`RLock` + reference-counted nesting) and automatically flushes `sys.stderr`/`sys.stdout` on entry and exit.
 
 ### Enforcing Multiprocessing `spawn`
 ```python
-from positronixlab.utils.utils import process_start_spawn
+from positronixlab.utils import process_start_spawn
 
 # Call once at entry point before creating CUDA tensors or worker processes:
 process_start_spawn()
@@ -159,7 +183,7 @@ process_start_spawn()
 
 ### Session Paths & Naming Helpers
 ```python
-from positronixlab.utils.utils import (
+from positronixlab.utils import (
     session_path,
     camel_to_kebab,
     camel_to_snake,
@@ -168,8 +192,8 @@ from positronixlab.utils.utils import (
     class_name,
 )
 
-# Pass force=True to generate a fresh path instead of returning the cached path
-run_dir = session_path("experiment", uid="run01", createDirectory=False, force=True)
+# Cached per (basedir, sanitized_name, uid); basedir defaults to $POSITRONIXLAB_OUTPUT_DIR or "output"
+run_dir = session_path("experiment", uid="run01", basedir="output", createDirectory=False, force=True)
 
 camel_to_kebab("ModularSpaceConfig")  # "modular-space-config"
 camel_to_snake("ModularSpaceConfig")  # "modular_space_config"

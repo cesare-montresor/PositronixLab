@@ -54,10 +54,10 @@ Callback-driven training, validation, and evaluation engine for PyTorch models i
 - **`model.loss(x, y, y_hat)`** *(required by `DeeplearningTrain.inference()` only)*: `inference()` calls `self.model.loss(x, y, y_hat)` directly rather than registered metric criteria.
 
 ### Config Contract
-- `DeeplearningBase.__init__` reads `config.task`.
+- `DeeplearningBase.__init__` reads `getattr(config, "task", None)` (optional; `TrainConfig` alone works with `DeeplearningBase`, `DeeplearningTrain.train()`/`validate()`, and `DeeplearningEval`).
 - `DeeplearningTrain.__init__` reads `config.optimizer` (`"adamw"`, `"sgd"`, or `"adam"`) and `config.learning_rate`.
-- `DeeplearningTrain.inference()` reads `config.task` (computes accuracy and optional confusion matrix when `config.task == "classification"`).
-- Note: `TrainConfig` alone does **not** define `task`; compose it with `MetaModelConfig` (which defines `task: str = "classification"`) or a custom `BaseConfig` subclass defining `task: str` before passing it to `Deeplearning*`.
+- `DeeplearningTrain.inference()` requires `config.task` (computes accuracy and optional confusion matrix when `config.task == "classification"`).
+- Note: `TrainConfig` alone does **not** define `task`; if you call `DeeplearningTrain.inference()`, compose `TrainConfig` with `MetaModelConfig` (which defines `task: str = "classification"`) or a custom `BaseConfig` subclass defining `task: str`.
 
 ### DataLoader / Batch Contract
 - Both `DeeplearningBase.process_batch()` and `DeeplearningTrain.inference()` accept either:
@@ -105,7 +105,7 @@ add_metric(name: str, criterion=None, minimize: bool = True, backward: bool = Fa
 ```
 - `criterion(x, y, y_hat) -> torch.Tensor`: scalar tensor criterion.
 - `minimize`: controls `best_idx` tracking across epochs (`True` tracks minimum; `False` tracks maximum).
-- `backward`: when `True` and `is_training` is `True`, calls `loss.backward()` on this metric. Register at most **one** `backward=True` metric per forward graph.
+- `backward`: when `True` and `is_training` is `True`, the metric's loss tensor is accumulated into `total_loss` (multiple `backward=True` metrics are supported and summed before calling `total_loss.backward()`).
 - Stored in `self.metrics[name]` with keys `name`, `best_idx`, `history`, `minimize`, `criterion`, `backward`.
 
 #### Execution Methods
@@ -141,7 +141,7 @@ DeeplearningTrain(config: PipelineConfig, model: nn.Module, dp: DataProvider, dr
 #### Key Methods
 - `add_metric(name, criterion=None, minimize=True, backward=False)`: registers the metric on both `trainer` and `validator`.
 - `add_early_stopping(max_attempts=3, min_gain=0.01, metric="loss", minimize=None)`: attaches an `EarlyStopping` instance monitoring `val_metrics[metric]`. When `minimize is None`, auto-infers `minimize = "loss" in metric.lower()`.
-- `on_prediction / on_batch_start / on_batch_end / on_epoch_start / on_epoch_end(..., phase="both")`: forwards callbacks to `"train"`, `"val"`, or `"both"`. *(Note: `on_batch_start` does not currently forward `with_data`.)*
+- `on_prediction / on_batch_start(cb, with_data=False, phase="both") / on_batch_end(cb, with_metrics=False, phase="both") / on_epoch_start / on_epoch_end(..., phase="both")`: validates `phase` (`"train"`, `"val"`, or `"both"`, raising `ValueError` otherwise) and forwards callbacks (including `with_data` on `on_batch_start`) to `trainer`, `validator`, or both.
 - `sanity_check(must_backward=True)`: verifies at least one metric (and one `backward=True` metric when `must_backward=True`) is registered.
 - `train(epoch_total: int) -> dict`: runs `epoch_total` epochs (forced to `1` when `draft=True`) of train + validate, appends to `self.history`, and checks early stopping.
 - `validate(epoch=0, epoch_total=1) -> dict`: runs one validation epoch on `dp.val`.
@@ -176,9 +176,10 @@ Reference inventory of all training, pretraining, mask-optimization, and evaluat
 | Module & Entry Point | Loop Kind | Optimization / Eval Details | Refactor Notes |
 |---|---|---|---|
 | `positronixlab/baselines/lepori/models.py:pretrain_simclr` | Train + Val (self-supervised contrastive) | `AdamW(lr=5e-4, weight_decay=0.0)` + `CosineAnnealingLR(eta_min=lr/50)` on `SimCLRLoss(temperature=0.07)`; selects best checkpoint by `val_top5`; saves `backbone.pt` & `mlp.pt`. | Prime candidate to unify once `DeeplearningTrain` supports LR schedulers, multi-view inputs, and custom checkpoint-monitor metrics. |
-| `positronixlab/baselines/neurosurgeon/discoverer.py:NeuroSurgeonDiscoverer.discover` | Mask Train (frozen base model) | `Adam` over `wrapped.mask_parameters()` minimizing `task_loss + l0_lambda * l0_loss` with exponential temperature annealing (`max_temp ** (1 / epochs)`). | Mask-only optimization loop; shares the same batch/loss pattern as `CsordasGumbelDiscoverer`. |
+| `positronixlab/baselines/lepori/discoverer.py:ContinuousSparsificationDiscoverer.discover` | Mask Train (frozen base model) | Pure-PyTorch 2.x `Adam` over parametrized mask scores minimizing `task_loss + l0_lambda * l0_loss` with exponential temperature annealing (`1.0 -> max_temp`) and optional CUDA AMP/`torch.compile`. | Mask-only optimization loop; native PyTorch 2.x backend also delegated to by `NeuroSurgeonDiscoverer`. |
+| `positronixlab/baselines/neurosurgeon/discoverer.py:NeuroSurgeonDiscoverer.discover` | Mask Train (frozen base model) | `Adam` over `wrapped.mask_parameters()` minimizing `task_loss + l0_lambda * l0_loss` with exponential temperature annealing (`max_temp ** (1 / epochs)`), or delegates to `ContinuousSparsificationDiscoverer` when `backend` is `"native"`/`"auto"`. | Mask-only optimization loop; shares the same batch/loss pattern as `CsordasGumbelDiscoverer`. |
 | `positronixlab/baselines/csordas/discoverer.py:CsordasGumbelDiscoverer.discover` | Mask Train (frozen base model) | `Adam` over Gumbel-Sigmoid mask logits minimizing `task_loss + (mask_loss_weight / B) * sum(logits)`. | Mask-only optimization loop; shares batch/loss pattern with `NeuroSurgeonDiscoverer`. |
-| `positronixlab/tasks/benchmarks.py:ModularityBenchmark.evaluate_mask` | Eval (`torch.no_grad()`) | Evaluates a `model` under `MaskApplier` (`retain`, `zero_ablate`, `random_ablate`, `randomly_sampled`, `complement_sampled`) over a dataloader, returning loss, accuracy, and optional confusion matrix. | Could delegate to a shared `DeeplearningEval` / evaluator once `loss_fn` & non-`MetaModel` `SOTAModel` contracts are unified. |
-| `positronixlab/tasks/atlas_discoverer.py:AtlasDiscoverer.discover` / `discover_subtasks` | Forward collection + decoupled space optimization | Runs `torch.no_grad()` forward passes through `ModularObserver` to collect activations, then steps `LayerSpace` + K-Means. | Observation-only on the main model; main weights are never updated. |
+| `positronixlab/tasks/benchmarks.py:ModularityBenchmark.evaluate_mask` | Eval (`torch.no_grad()`) | Evaluates a `model` under `MaskApplier` (`retain`, `zero_ablate`, `random_ablate`, `randomly_sampled`, `complement_sampled`) over a dataloader, returning a `SubnetworkEvalResult` (per-mode accuracies, off-target accuracies, sparsity/unit/weight counts, and `selectivity`). | Could delegate to a shared `DeeplearningEval` / evaluator once `loss_fn` & non-`MetaModel` `SOTAModel` contracts are unified. |
+| `positronixlab/tasks/atlas_discoverer.py:AtlasDiscoverer.discover` / `discover_subtasks` | Forward collection + decoupled space optimization | Runs `torch.no_grad()` forward passes using direct `register_forward_hook` hooks (removed in `finally`) to collect activations, then steps `LayerSpace` + K-Means. | Observation-only on the main model; main weights are never updated. |
 | `positronixlab/modularspace/layerspace.py` & `modularspace.py` | Decoupled space-position optimization | Per-layer `Adam` optimizing `positions: [num_cus, modular_space_size]` on detached activation scores (`loss.backward()`, `optimizer.step()`). | Intentionally decoupled from `DeeplearningTrain` (separate graph & optimizer per layer). |
 | `positronixlab/tasks/compositionality/weightmask_check.py:train_weight_masks` & `compositionality.py:evaluate_masked_runs` | Legacy prototype Train + Eval | Earlier prototype mask-training (`Adam`) and masked-evaluation loops superseded by `CsordasGumbelDiscoverer` and `ModularityBenchmark`. | Candidate for deprecation/removal during refactor. |

@@ -19,8 +19,8 @@ cfg = MetaModelConfig(
     input_num_layers=3,
     output_data_shape=10,
     output_num_layers=2,
-    input_dropout_every=-1,   # -1 disables dropout (0 enables on layer 0)
-    output_dropout_every=-1,
+    input_dropout_every=0,    # <= 0 disables dropout; > 0 applies every k layers
+    output_dropout_every=0,
     activation="relu",
 )
 
@@ -63,8 +63,7 @@ cfg = MetaModelConfig(
     output_dropout_every=-1,
 )
 
-model = MetaModel("classifier", cfg)
-model.to_cpu()  # Always call to_cpu() explicitly when running on CPU
+model = MetaModel("classifier", cfg, device="cpu")
 
 x = torch.randn(8, 16)
 y = torch.randint(0, 4, (8,))
@@ -74,7 +73,7 @@ loss = model.loss(x, y, y_hat)         # scalar cross-entropy loss
 acc = MetaMetric(cfg).metric(x, y, y_hat)
 ```
 
-> **Tip:** Always use `output_num_layers >= 2` for classification and regression. With `output_num_layers == 1`, the current builder outputs `input_hidden_dim` instead of `output_data_shape`.
+> **Note:** `nn_output`'s final block currently applies `activation` and (when `output_batch_norm=True`) `batch_norm`.
 
 ## 3. Autoencoder Mode
 
@@ -93,8 +92,7 @@ ae_cfg = MetaModelConfig(
     output_dropout_every=-1,
 )
 
-ae = MetaModel("fc_ae", ae_cfg)
-ae.to_cpu()
+ae = MetaModel("fc_ae", ae_cfg, device="cpu")
 
 x = torch.randn(8, 32)
 recon = ae(x)                          # shape: (8, 32)
@@ -140,9 +138,8 @@ Available transform names: `to_tensor`, `normalize`, `normalize_image`, `flatten
 model.basepath = "/tmp/checkpoints"
 saved_path = model.save()              # /tmp/checkpoints/classifier.pth
 
-reloaded = MetaModel("classifier", cfg)
-reloaded.to_cpu()
-reloaded.load(saved_path)
+reloaded = MetaModel("classifier", cfg, device="cpu")
+reloaded.load(saved_path)  # or reloaded.load() using model.basepath / model.name
 ```
 
 ## 7. Runnable Example
