@@ -1,3 +1,4 @@
+import copy
 import logging
 from typing import TYPE_CHECKING
 
@@ -124,20 +125,25 @@ class HomeLayout:
         )
         def _update_panel_state(col_clicks, exp_clicks, max_clicks, current_state):
             trigger = ctx.triggered_id
-            if not current_state:
-                current_state = self.default_state
+            if not any(col_clicks or []) and not any(exp_clicks or []) and not any(max_clicks or []):
+                return dash.no_update
+            state = copy.deepcopy(current_state) if current_state else copy.deepcopy(self.default_state)
 
             if isinstance(trigger, dict):
                 pid = trigger.get("index")
-                if isinstance(pid, str) and pid in current_state:
+                if isinstance(pid, str) and pid in state:
                     action = trigger.get("type")
                     if action == "btn-collapse":
-                        current_state[pid]["collapsed"] = True
+                        state[pid]["collapsed"] = True
+                        state[pid]["maximized"] = False
                     elif action == "btn-expand":
-                        current_state[pid]["collapsed"] = False
+                        state[pid]["collapsed"] = False
                     elif action == "btn-maximize":
-                        current_state[pid]["maximized"] = not current_state[pid].get("maximized", False)
-            return current_state
+                        new_max = not state[pid].get("maximized", False)
+                        state[pid]["maximized"] = new_max
+                        if new_max:
+                            state[pid]["collapsed"] = False
+            return state
 
         @app.callback(
             Output("grid-root", "children"),
@@ -171,8 +177,6 @@ class HomeLayout:
         @app.callback(Output("vars-container", "children"), Input("positronixlab-poll", "n_intervals"))
         def _render_vars(_n):
             snapshot = ui.get_all_vars_snapshot()
-            if not snapshot:
-                return dash.no_update
             return self.vars.render(snapshot)
 
         @app.callback(

@@ -27,7 +27,8 @@ class ExampleUI:
     def main(self):
         print("Starting Example UI.\n",f"Workdir: {self.workdir}\n",f"CWD: {os.getcwd()}\n", f"ui homedir: {self.ui.homedir()}\n")
         self.ui.run()
-        self.ui.update_vars(self.all_vars)
+        for var_name, var_val in self.all_vars.items():
+            self.ui.set_var(var_name, var_val)
     
         while self.ui.is_running():
             try:
@@ -42,18 +43,26 @@ class ExampleUI:
             if len(positions) == 0: continue  # Check if there are any positions to pop
             has_data = has_data or True
             next_pos = positions.pop()  # Get the last position if available
-            self.ui.add_positions(layer_id, next_pos)
+            self.ui.add_position_step(layer_id, next_pos)
 
         for layer_id, metric in self.metrics.items():
             for name, values in metric.items():
-                if len(values)== 0: continue  # Check if there are any metrics to pop
+                if len(values) == 0:
+                    continue  # Check if there are any metrics to pop
                 has_data = has_data or True
                 next_metrics = values.pop()  # Get the last metrics if available
                 next_metrics = fix_type(next_metrics)  # Ensure the metrics are in the correct format
                 if name == 'spaceloss':
-                    self.ui.add_metric_spaceloss(layer_id, next_metrics)
+                    if isinstance(next_metrics, dict):
+                        self.ui.add_spaceloss_point(layer_id, None, next_metrics)
+                    elif isinstance(next_metrics, list):
+                        self.ui.add_spaceloss_point(
+                            layer_id, [f"loss_{i}" for i in range(len(next_metrics))], next_metrics
+                        )
+                    else:
+                        self.ui.add_spaceloss_point(layer_id, ["loss"], [next_metrics])
                 elif name == 'training':
-                    self.ui.add_metric_training(name, next_metrics)
+                    self.ui.add_training_point(name, next_metrics)
 
         
         time.sleep(1.0)  # Allow other plugins to access this plugin's state

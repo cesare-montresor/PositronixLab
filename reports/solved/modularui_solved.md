@@ -18,3 +18,10 @@
 | **#16 (P1, 2026-11-27)** | `VarsDisplay.render()` crashed on nested dicts with mixed key types | Sorted with `key=lambda kv: str(kv[0])` (`components.py:67-72`); xfail removed and passing. |
 | **Defensive copy (P1, 2026-11-27)** | `ModularUI.get_model_graph()` returned internal mutable dict reference | Returned `copy.deepcopy(self.model_graph)` (`modularui.py:239`); xfail removed and passing. |
 | **#19 (P1, 2026-11-27)** | `DashboardLayout.render()` silently dropped `top_panels[3:]` | Dynamically expanded grid columns/areas to render all `top_panels` (`docks.py:113-143`); xfail removed and passing. |
+| **#3 / #18 (2026-11-30)** | `_update_panel_state` mutated `self.default_state` in-place, skipped `n_clicks` guard, and allowed `collapsed=True` + `maximized=True` | Deep-copied state, guarded falsy `ALL` clicks, and enforced mutual exclusion (`layouts.py:126-144`). |
+| **#4 (2026-11-30)** | `get_observed_layer_ids` / `get_observed_layer_info` iterated outside `locks.observed_layers` | Performed copy/lookup inside `with self.locks.observed_layers:` (`modularui.py:436-451`). |
+| **#6 / #10 / #12 (2026-11-30)** | Stale centroids/colors on backward scrub; 4 non-atomic position lock reads; `None` slider / non-2D shape crashes | Added atomic `ModularUI.get_position_frame()`, cleared centroids/colors when `cluster_snapshot is None`, and validated slider/`points`/`stats` shapes (`modularui.py`, `plots.py`). |
+| **#8 (2026-11-30)** | `examples/modularui/example_ui.py` called 4 removed `ModularUI` methods | Updated to `set_var`, `add_position_step`, `add_spaceloss_point`, and `add_training_point`. |
+| **#9 (2026-11-30)** | `_render_vars` never cleared stale vars after `ui.reset()` | Always renders `self.vars.render(snapshot)` (`layouts.py:177-180`). |
+| **#14 (`add_spaceloss_point`, 2026-11-30)** | Dict of CUDA `torch.Tensor`s crashed `np.asarray` | Iterates `values.items()` directly into `add_point` (`modularui.py:293-298`). |
+| **#17 (2026-11-30)** | `ModularUI.stop()` did not close server socket or clear `server`/`server_thread` | Calls `server.server_close()` and resets both attributes to `None` (`modularui.py:161-169`). |

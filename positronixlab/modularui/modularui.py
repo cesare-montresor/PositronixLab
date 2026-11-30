@@ -161,9 +161,12 @@ class ModularUI:
     def stop(self):
         if self.server:
             self.server.shutdown()
-        
+            self.server.server_close()
+            self.server = None
+
         if self.server_thread and self.server_thread.is_alive():
             self.server_thread.join(timeout=5)
+        self.server_thread = None
 
 
     # ---------------------------------------------------------
@@ -289,7 +292,9 @@ class ModularUI:
 
     def add_spaceloss_point(self, layer_id: str, names: Any, values: Any) -> None:
         if isinstance(values, dict):
-            names, values = list(values.keys()), list(values.values())
+            for n, v in values.items():
+                self.add_point(SPACELOSS_FAMILY, layer_id, str(n), v)
+            return
         for n, v in zip(names, _to_numpy(values).reshape(-1), strict=False):
             self.add_point(SPACELOSS_FAMILY, layer_id, n, v)
 
@@ -431,19 +436,19 @@ class ModularUI:
     def get_observed_layer_ids(self) -> list[str]:
         with self.locks.observed_layers:
             data = self.observed_layers
-        if isinstance(data, dict):
-            return list(data.keys())
-        if isinstance(data, (list, tuple, set)):
-            return list(data)
-        return []
+            if isinstance(data, dict):
+                return list(data.keys())
+            if isinstance(data, (list, tuple, set)):
+                return list(data)
+            return []
 
     def get_observed_layer_info(self, layer_id: str) -> dict[str, Any]:
         with self.locks.observed_layers:
             data = self.observed_layers
-        if isinstance(data, dict):
-            info = data.get(layer_id, {})
-            return info if isinstance(info, dict) else {"value": info}
-        return {}
+            if isinstance(data, dict):
+                info = data.get(layer_id, {})
+                return dict(info) if isinstance(info, dict) else {"value": info}
+            return {}
 
     def get_known_layer_ids(self) -> list[str]:
         """Observed layers plus layers that already have positions or are collecting PCA samples."""
@@ -493,6 +498,36 @@ class ModularUI:
                 "collected": self.position_progress.get("layers", {}).get(layer_id, 0),
                 "required": self.position_progress.get("required", 0),
             }
+
+    def get_position_frame(
+        self, layer_id: str, target_index: int | None = None
+    ) -> tuple[np.ndarray | None, int, dict[str, Any] | None, int, int]:
+        """Atomically fetch ``(points, abs_index, cluster_snapshot, n_steps, rel_index)``
+        under a single ``locks.positions`` acquisition.
+
+        If ``target_index is None``, selects the latest retained step.
+        """
+        with self.locks.positions:
+            steps = self.positions_plot.get(layer_id)
+            n_steps = len(steps) if steps else 0
+            if not steps or n_steps == 0:
+                return None, 0, None, 0, 0
+            rel_idx = n_steps - 1 if target_index is None else max(0, min(int(target_index), n_steps - 1))
+            points = steps[rel_idx]
+            idx_window = self._position_indices.get(layer_id)
+            if idx_window and 0 <= rel_idx < len(idx_window):
+                abs_idx = idx_window[rel_idx]
+            else:
+                abs_idx = rel_idx + self._position_offset_locked(layer_id)
+
+            cluster_snapshot: dict[str, Any] | None = None
+            history = self.cluster_history.get(layer_id)
+            if history:
+                idxs = [h["position_index"] for h in history]
+                pos = bisect.bisect_right(idxs, abs_idx) - 1
+                if pos >= 0:
+                    cluster_snapshot = history[pos]
+            return points, abs_idx, cluster_snapshot, n_steps, rel_idx
 
     def get_cluster_for_index(self, layer_id: str, position_index: int) -> dict[str, Any] | None:
         """Most recent cluster snapshot valid as of the given *relative* position index

@@ -359,34 +359,28 @@ class LayerBoardDisplay(Widget):
         def _patch_layer_graph(_n, _live_clicks, current_slider_val, current_max, graph_id):
             layer_id = graph_id["index"]
 
-            n_steps = self.ui.get_position_steps(layer_id)
-            if n_steps == 0:
-                return dash.no_update, dash.no_update, dash.no_update
-
-            last_index = max(n_steps - 1, 0)
-            
             # Determine logic flow based on what triggered the callback
             triggered = ctx.triggered_id
             is_live_btn = isinstance(triggered, dict) and triggered.get("type") == f"{self.css_id}-live-btn"
             is_slider = isinstance(triggered, dict) and triggered.get("type") == f"{self.css_id}-slider"
 
             if is_live_btn:
-                target_index = last_index
+                requested_index: int | None = None
             elif is_slider:
-                target_index = current_slider_val
+                requested_index = 0 if current_slider_val is None else int(current_slider_val)
             else:
                 # Interval trigger: pin to latest if it was previously at max, otherwise stay at manual offset
                 c_val = current_slider_val or 0
                 c_max = current_max or 0
-                if c_val >= c_max:
-                    target_index = last_index
-                else:
-                    target_index = c_val
+                requested_index = None if c_val >= c_max else int(c_val)
 
-            points = self.ui.get_position_at(layer_id, target_index)
-            if points is None or len(points) == 0:
+            points, abs_index, cluster_snapshot, n_steps, target_index = self.ui.get_position_frame(
+                layer_id, requested_index
+            )
+            if n_steps == 0 or points is None or points.ndim != 2 or points.shape[0] == 0 or points.shape[1] < 2:
                 return dash.no_update, dash.no_update, dash.no_update
 
+            last_index = max(n_steps - 1, 0)
             patched_fig = Patch()
             n = len(points)
 
@@ -397,14 +391,14 @@ class LayerBoardDisplay(Widget):
             stats = self.ui.get_layer_stats(layer_id)
             if stats is not None:
                 arr = np.asarray(stats, dtype=float)
-                c_on = arr[:n, 0] if len(arr) >= n else np.pad(arr[:, 0], (0, max(0, n - len(arr))))
-                c_off = arr[:n, 1] if len(arr) >= n else np.pad(arr[:, 1], (0, max(0, n - len(arr))))
-                total = c_on + c_off
-                ratio = np.divide(c_on, total, out=np.full(n, 0.5), where=total > 0)
-                sizes = self.BASE_MARKER_SIZE * (self.SIZE_MIN_SCALE + (self.SIZE_MAX_SCALE - self.SIZE_MIN_SCALE) * ratio)
-                patched_fig["data"][0]["marker"]["size"] = sizes
+                if arr.ndim == 2 and arr.shape[1] >= 2 and len(arr) > 0:
+                    c_on = arr[:n, 0] if len(arr) >= n else np.pad(arr[:, 0], (0, max(0, n - len(arr))))
+                    c_off = arr[:n, 1] if len(arr) >= n else np.pad(arr[:, 1], (0, max(0, n - len(arr))))
+                    total = c_on + c_off
+                    ratio = np.divide(c_on, total, out=np.full(n, 0.5), where=total > 0)
+                    sizes = self.BASE_MARKER_SIZE * (self.SIZE_MIN_SCALE + (self.SIZE_MAX_SCALE - self.SIZE_MIN_SCALE) * ratio)
+                    patched_fig["data"][0]["marker"]["size"] = sizes
 
-            cluster_snapshot = self.ui.get_cluster_for_index(layer_id, target_index)
             if cluster_snapshot:
                 centroids = cluster_snapshot.get("centroids")
                 k_clusters = len(centroids) if centroids is not None else 0
@@ -426,9 +420,17 @@ class LayerBoardDisplay(Widget):
                     patched_fig["data"][1]["marker"]["colorscale"] = "Turbo"
                     patched_fig["data"][1]["marker"]["cmin"] = 0
                     patched_fig["data"][1]["marker"]["cmax"] = cmax_val
+                else:
+                    patched_fig["data"][1]["x"] = []
+                    patched_fig["data"][1]["y"] = []
+                    patched_fig["data"][1]["text"] = []
+            else:
+                patched_fig["data"][0]["marker"]["color"] = None
+                patched_fig["data"][1]["x"] = []
+                patched_fig["data"][1]["y"] = []
+                patched_fig["data"][1]["text"] = []
 
-            offset = self.ui.get_position_offset(layer_id)
-            patched_fig["layout"]["title"]["text"] = f"Positions: {layer_id} (step {target_index + offset})"
+            patched_fig["layout"]["title"]["text"] = f"Positions: {layer_id} (step {abs_index})"
 
             return patched_fig, last_index, target_index
 
