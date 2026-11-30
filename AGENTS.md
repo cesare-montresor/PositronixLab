@@ -1,5 +1,5 @@
 ## Keeping this file current
-Last synced: b9f1e6f
+Last synced: 5491bf7
 
 At the start of every session:
 1. Find commits since the last sync: `git log --oneline <Last synced hash>..HEAD`
@@ -61,7 +61,7 @@ Split from a single monorepo into 4 sibling repos (plus SOTA reference symlinks 
 
 ## Key abstractions and invariants
 - **Decoupled space graph**: `ModularSpace`/`LayerSpace` never backprop into the main model. Activations are detached, mapped to `[-1, 1]` scores, and optimized per-layer with dedicated Adam optimizers on `positions: [num_cus, modular_space_size]`.
-- **Composable configs & lazy exports**: `pipeline/config.py:BaseConfig` underpins `DataConfig`, `TrainConfig`, `MetaModelConfig`, `LayerSpaceConfig`, and `TrialConfig`. `dataprovider`, `metamodel`, `modularobserver`, `modularspace`, `modularui`, `nas`, `pipeline`, and `template` use PEP 562 lazy `__getattr__` (and `if TYPE_CHECKING:` for `PipelineConfig`) so standalone ML/SOTA imports never require `parallelazy`, `ax-platform`, `dash`, or `torchsummary`.
+- **Composable configs & lazy exports**: `pipeline/config.py:BaseConfig` underpins `DataConfig`, `TrainConfig`, `MetaModelConfig`, `LayerSpaceConfig`, and `TrialConfig`. `dataprovider`, `metamodel`, `modularobserver`, `modularspace`, `modularui`, `nas`, `pipeline`, and `template` use PEP 562 lazy `__getattr__` (and `if TYPE_CHECKING:` for `PipelineConfig`) so standalone ML/SOTA imports never require `parallelazy`, `ax-platform`, `dash`, `torchsummary`, `pandas`, or `requests`.
 - **Unified baselines contract**: `positronixlab.baselines` (`ModelLoader`, `DataProviderLoader`, `csordas/`, `lepori/`, `neurosurgeon/`) and `positronixlab.tasks` (`SubnetworkMask`, `MaskApplier`, `AtlasDiscoverer`) allow apples-to-apples comparison of Atlas, NeuroSurgeon, and Csordás Gumbel-Sigmoid on identical models and datasets.
 - **NeuroSurgeon import quirk**: `libs/NeuroSurgeon` has an undeclared `torchmetrics` import in `Probing`; `baselines/neurosurgeon/adapter.py` automatically bypasses `Probing` so `Models` and `Masking` work without `torchmetrics`.
 - **Import side effects**: `spacemath/common.py` sets `torch.set_float32_matmul_precision('high')` and monkey-patches `torch.Tensor.{zclamp,zclamp_,spow,spow_}`. `spacemath/contrast.py` runs `torch.compile` (disable via `POSITRONIXLAB_COMPILE=0`, or set `TRITON_CACHE_DIR=/tmp/triton_cache TORCHINDUCTOR_CACHE_DIR=/tmp/torchinductor_cache` in read-only-home environments).
