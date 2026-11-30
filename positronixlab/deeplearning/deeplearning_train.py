@@ -78,31 +78,41 @@ class DeeplearningTrain:
 
     # ---- callbacks: forwarded to trainer / validator, or both ----
 
+    @staticmethod
+    def _validate_phase(phase: str) -> None:
+        if phase not in ("train", "val", "both"):
+            raise ValueError(f"Invalid phase {phase!r}. Expected 'train', 'val', or 'both'.")
+
     def on_prediction(self, callback: Callable, phase: str = "both"):
+        self._validate_phase(phase)
         if phase in ("train", "both"):
             self.trainer.on_prediction(callback)
         if phase in ("val", "both"):
             self.validator.on_prediction(callback)
 
     def on_batch_start(self, callback: Callable, with_data: bool = False, phase: str = "both"):
+        self._validate_phase(phase)
         if phase in ("train", "both"):
             self.trainer.on_batch_start(callback, with_data=with_data)
         if phase in ("val", "both"):
             self.validator.on_batch_start(callback, with_data=with_data)
 
     def on_batch_end(self, callback: Callable, with_metrics: bool = False, phase: str = "both"):
+        self._validate_phase(phase)
         if phase in ("train", "both"):
             self.trainer.on_batch_end(callback, with_metrics=with_metrics)
         if phase in ("val", "both"):
             self.validator.on_batch_end(callback, with_metrics=with_metrics)
 
     def on_epoch_start(self, callback: Callable, phase: str = "both"):
+        self._validate_phase(phase)
         if phase in ("train", "both"):
             self.trainer.on_epoch_start(callback)
         if phase in ("val", "both"):
             self.validator.on_epoch_start(callback)
 
     def on_epoch_end(self, callback: Callable, phase: str = "both"):
+        self._validate_phase(phase)
         if phase in ("train", "both"):
             self.trainer.on_epoch_end(callback)
         if phase in ("val", "both"):
@@ -172,40 +182,45 @@ class DeeplearningTrain:
         draft_batches = 20
         forward_time = time.time()
 
-        with torch.no_grad():
-            for batch_idx, batch in enumerate(tqdm(dataloader, desc="Inference")):
-                if len(batch) == 3:
-                    x, y, _ = batch
-                else:
-                    x, y = batch
-                x = x.to(device=self.device)
-                y = y.to(device=self.device)
+        try:
+            with torch.no_grad():
+                for batch_idx, batch in enumerate(tqdm(dataloader, desc="Inference")):
+                    if len(batch) == 3:
+                        x, y, _ = batch
+                    else:
+                        x, y = batch
+                    x = x.to(device=self.device)
+                    y = y.to(device=self.device)
 
-                y_hat = self.model(x)
-                loss = self.model.loss(x, y, y_hat)  # type: ignore[operator]
+                    y_hat = self.model(x)
+                    loss = self.model.loss(x, y, y_hat)  # type: ignore[operator]
 
-                total_loss += loss.detach().item() * len(x)
-                data_num += len(x)
+                    total_loss += loss.detach().item() * len(x)
+                    data_num += len(x)
 
-                batch_acc = None
-                if self.config.task == "classification":
-                    y_hat_cls = torch.argmax(y_hat, dim=1)
-                    batch_correct = int(torch.sum(y == y_hat_cls).item())
-                    correct += batch_correct
-                    batch_acc = batch_correct / len(x)
+                    batch_acc = None
+                    if self.config.task == "classification":
+                        y_hat_cls = torch.argmax(y_hat, dim=1)
+                        y_flat = y.reshape(-1)
+                        batch_correct = int(torch.sum(y_flat == y_hat_cls).item())
+                        correct += batch_correct
+                        batch_acc = batch_correct / len(x)
 
-                    if compute_cm:
-                        predicted_class.extend(y_hat_cls.tolist())
-                        real_class.extend(y.tolist())
+                        if compute_cm:
+                            predicted_class.extend(y_hat_cls.tolist())
+                            real_class.extend(y_flat.tolist())
 
-                if on_batch_end is not None:
-                    on_batch_end(batch_idx, len(dataloader), float(loss.item()), batch_acc)
+                    if on_batch_end is not None:
+                        on_batch_end(batch_idx, len(dataloader), float(loss.item()), batch_acc)
 
-                if self.draft:
-                    draft_batches -= 1
-                    if draft_batches <= 0:
-                        print('Draft inference: Early breaking.')
-                        break
+                    if self.draft:
+                        draft_batches -= 1
+                        if draft_batches <= 0:
+                            print('Draft inference: Early breaking.')
+                            break
+        finally:
+            if force_eval and was_training:
+                self.model.train()
 
         forward_time = time.time() - forward_time
 
@@ -221,9 +236,6 @@ class DeeplearningTrain:
             total_loss = 0.0
             val_acc = 0.0 if self.config.task == "classification" else None
             forward_time = 0.0
-
-        if force_eval and was_training:
-            self.model.train()
 
         return total_loss, val_acc, forward_time, cm
 

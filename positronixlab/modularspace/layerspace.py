@@ -128,6 +128,7 @@ class LayerSpace:
 
     def _init_layers(self) -> None:
         """Instantiate optional activation modules for each observed layer."""
+        self.observed_layers = {layer_id: dict(info) for layer_id, info in self.observed_layers.items()}
         for layer_id, layer_info in self.observed_layers.items():
             act_type = layer_info.get("activation_type", None)
             act_fn = None if act_type is None else ActivationType.get_function(act_type)

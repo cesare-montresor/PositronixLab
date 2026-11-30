@@ -66,7 +66,12 @@ def _one_hot(assignment: Tensor, k: int) -> Tensor:
     one_hot = torch.zeros(n_items, k, device=assignment.device, dtype=torch.float32)
     valid = assignment >= 0
     if valid.any():
-        one_hot[valid, assignment[valid]] = 1.0
+        valid_ids = assignment[valid]
+        if (valid_ids >= k).any():
+            raise ValueError(
+                f"Cluster assignment contains id >= k ({int(valid_ids.max().item())} >= {k})."
+            )
+        one_hot[valid, valid_ids] = 1.0
     return one_hot
 
 
@@ -112,6 +117,7 @@ class ClusterTracker:
         init_bounds: float = 1.0,
         device: torch.device | None = None,
         seed: int = 0,
+        max_history: int | None = None,
     ):
         self.d_out = d_out
         self.match_threshold = match_threshold
@@ -121,9 +127,17 @@ class ClusterTracker:
         self.device = device or torch.device("cpu")
         self._generator = torch.Generator(device=self.device)
         self._generator.manual_seed(seed)
+        self.max_history = max_history
 
         self.state: ClusterState | None = None
         self.history: list[list[ClusterEvent]] = []
+
+    def _record_history(self, events: list[ClusterEvent]) -> None:
+        if self.max_history is not None and self.max_history <= 0:
+            return
+        self.history.append(events)
+        if self.max_history is not None and len(self.history) > self.max_history:
+            del self.history[:-self.max_history]
 
     def step(self, assignment: Tensor, centroids: Tensor) -> tuple[ClusterState, list[ClusterEvent]]:
         """Advance the tracker by one timestep.
@@ -143,7 +157,7 @@ class ClusterTracker:
         events, outer_new = self._match_and_project(assignment, centroids, sizes_new)
         state = ClusterState(assignment=assignment, centroids=centroids, sizes=sizes_new, outer=outer_new)
         self.state = state
-        self.history.append(events)
+        self._record_history(events)
         return state, events
 
     def _init(self, assignment: Tensor, centroids: Tensor, sizes: Tensor) -> tuple[ClusterState, list[ClusterEvent]]:
@@ -152,7 +166,7 @@ class ClusterTracker:
         state = ClusterState(assignment=assignment, centroids=centroids, sizes=sizes, outer=outer)
         events = [ClusterEvent(kind="init", new_ids=(j,)) for j in range(k)]
         self.state = state
-        self.history.append(events)
+        self._record_history(events)
         return state, events
 
     def _match_and_project(self, assignment: Tensor, centroids: Tensor, sizes_new: Tensor) -> tuple[list[ClusterEvent], Tensor]:

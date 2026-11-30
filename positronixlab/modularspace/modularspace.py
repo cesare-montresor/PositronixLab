@@ -31,6 +31,7 @@ class ModularSpace:
         self._init_space()
 
     def _init_layers(self):
+        self.observed_layers = {layer_id: dict(info) for layer_id, info in self.observed_layers.items()}
         for layer_id, layer_info in self.observed_layers.items():
             act_type = layer_info.get("activation_type", None)
             act_fn = None if act_type is None else ActivationType.get_function(act_type)
@@ -68,7 +69,12 @@ class ModularSpace:
     
     def process_activations(self, layer_id: str, activations: torch.Tensor) -> tuple[dict[str, Any], Tensor, Any]:
         layer_info = self.get_space(layer_id)[0]
-        scores = self._process_activations(self.config.modular_space_active_q, activations, layer_info["layer_type"], layer_info["activation"])
+        scores = self._process_activations(
+            self.config.modular_space_active_q,
+            activations,
+            layer_info.get("layer_type", "linear"),
+            layer_info.get("activation"),
+        )
         scores = scores.detach().clone()  # Detach and clone to avoid in-place modifications
         return self.process_scores(layer_id, scores)
 
@@ -151,7 +157,7 @@ class ModularSpace:
         loss = loss_on - loss_off
 
         # LOSS: center distance: break simmerity between on and off centers ( ex: random init uniform + random sampling )
-        dist_centers: torch.Tensor = SpaceMath.distance(center_on, center_off, dim=1, distance_type=config.modular_space_distance) # on the same datapoint
+        dist_centers: torch.Tensor = SpaceMath.distance(center_on, center_off, dim=1, distance_type=config.modular_space_distance, pairwise=False) # on the same datapoint
         loss_centers = dist_centers.mean()
         loss -= loss_centers * float(config.modular_space_loss_centers)
 

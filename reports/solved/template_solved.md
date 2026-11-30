@@ -15,3 +15,4 @@
 | **#1 (P1, 2026-11-27)** | `TemplateBase.to_parameter_configs()` crashed on `add_choice(..., log_scale=...)` in Ax 1.3 | Stopped forwarding `log_scale` to `ChoiceParameterConfig` (`template_base.py:199`); xfail removed and passing. |
 | **#4 (P1, 2026-11-27)** | `TemplateBase.save()` / `load()` failed YAML round-trip on tuples | Switched `save()` to `yaml.safe_dump(to_plain_python(self.to_dict()), f, sort_keys=False)` (`template_base.py:241`); xfail removed and passing. |
 | **#6 (P1, 2026-11-27)** | `TemplateBase.to_parameter_configs()` silently dropped unrecognized parameter kinds | Added `else: raise ValueError(...)` (`template_base.py:210`); xfail removed and passing. |
+| **#7 & #8 (2026-11-30)** | `TemplateVariant.validate()` missed bounds/choices/derived checks; mutable dict aliasing in `TemplateVariant` | Validated derived/choice/range constraints and deep-copied `fixed_features` in `__init__`/`get_fixed_features()`/`to_dict()` (`template_variant.py`). |

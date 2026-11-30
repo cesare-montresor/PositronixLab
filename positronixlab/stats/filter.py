@@ -19,14 +19,14 @@ class DisplacementFilter:
         
         # Always emit on initialization or shape change
         if kf is None or kf.shape != value.shape:
-            self._keyframe[key] = value.clone()
+            self._keyframe[key] = value.detach().clone()
             return True
 
         if value.numel() == 0:
             return False
 
         # Calculate physical displacement
-        diff_tensor = value.to(kf.device) - kf
+        diff_tensor = value.detach().to(kf.device) - kf
         
         if self.method == 'max':
             diff = torch.linalg.norm(diff_tensor, dim=-1).max().item()
@@ -36,7 +36,7 @@ class DisplacementFilter:
 
         # Update keyframe and signal emission if threshold crossed
         if diff > self.threshold:
-            self._keyframe[key] = value.clone()
+            self._keyframe[key] = value.detach().clone()
             return True
             
         return False

@@ -111,7 +111,7 @@ class UmapProcessor(Processor):
         out: list[dict[str, Any]] = []
         with self._lock:
             for layer, t in items.items():
-                pts = t.numpy()
+                pts = t.detach().cpu().numpy()
                 num_neurons = pts.shape[0]
                 mapper = self._mappers.get(layer)
 

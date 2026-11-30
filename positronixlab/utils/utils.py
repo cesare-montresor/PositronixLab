@@ -392,7 +392,7 @@ def safe_tensor(val: Any) -> torch.Tensor:
     try:
         arr = np.asarray(val)
         return torch.atleast_1d(torch.from_numpy(arr))
-    except Exception:
+    except (TypeError, ValueError):
         # Absolute fallback
         return torch.atleast_1d(torch.as_tensor(val))
 
@@ -407,9 +407,12 @@ def model_hash(model: torch.nn.Module, algo: str = "sha256") -> str:
 
     for key in sorted(state_dict.keys()):
         tensor = state_dict[key]
-        
-        # Hash metadata so reshaped tensors or renamed layers don't collide
         hasher.update(key.encode("utf-8"))
+        if not isinstance(tensor, torch.Tensor):
+            hasher.update(repr(tensor).encode("utf-8"))
+            continue
+
+        # Hash metadata so reshaped tensors or renamed layers don't collide
         hasher.update(str(tensor.shape).encode("utf-8"))
         hasher.update(str(tensor.dtype).encode("utf-8"))
 

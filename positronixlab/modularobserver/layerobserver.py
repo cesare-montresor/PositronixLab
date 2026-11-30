@@ -50,24 +50,24 @@ class LayerObserver:
             )
 
     def on_pre_forward_layer(self, callback: PreForwardCallback | None = None):
-        if callback is None:
-            self.pre_forward_layer_hook.remove() if self.pre_forward_layer_hook else None
+        if self.pre_forward_layer_hook is not None:
+            self.pre_forward_layer_hook.remove()
             self.pre_forward_layer_hook = None
-        else:
+        if callback is not None:
             self.pre_forward_layer_hook = self.layer.register_forward_pre_hook(callback)
 
     def on_forward_layer(self, callback: ForwardCallback | None = None):
-        if callback is None:
-            self.forward_layer_hook.remove() if self.forward_layer_hook else None
+        if self.forward_layer_hook is not None:
+            self.forward_layer_hook.remove()
             self.forward_layer_hook = None
-        else:
+        if callback is not None:
             self.forward_layer_hook = self.layer.register_forward_hook(callback)
 
     def on_backward_layer(self, callback: ForwardCallback | None = None):
-        if callback is None:
-            self.backward_layer_hook.remove() if self.backward_layer_hook else None
+        if self.backward_layer_hook is not None:
+            self.backward_layer_hook.remove()
             self.backward_layer_hook = None
-        else:
+        if callback is not None:
             self.backward_layer_hook = self.layer.register_full_backward_hook(callback)
     
 

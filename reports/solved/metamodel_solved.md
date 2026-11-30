@@ -21,3 +21,4 @@
 | **B10 (P1, 2026-11-27)** | `nmum_fop()` indexed `kernel_size[1]` on `nn.Conv1d` causing `IndexError` | Replaced with `math.prod(layer.kernel_size)` and added RNN/LSTM/GRU support (`metamodel.py:424-436`); xfail removed and passing. |
 | **B11 (P1, 2026-11-27)** | `layer_size()` failed on `ResNet` blocks and `ConvTranspose*d` | Unwrapped `nn.Sequential` `.layer` after `ResNet` and added `ConvTranspose{1,2,3}d` & `RNN`/`LSTM`/`GRU` support (`metamodel.py:398-412`); xfail removed and passing. |
 | **B12 (`rnn`, P2, 2026-11-27)** | `'rnn'` listed in `LAYER_TYPES` but unimplemented in `block_layer()` / `block_batch_norm()` | Implemented `nn.RNN(input_dim, output_dim, batch_first=True)` and `BatchNorm1d` for `model_type == 'rnn'` (`metamodel.py:179-189`); xfail removed and passing. |
+| **B13 (2026-11-30)** | `BaseModel.load()` lacked default `path=None` and `map_location=self.device` | Added `path=None` default and `map_location=self.device` (`metamodel.py:45-50`). |

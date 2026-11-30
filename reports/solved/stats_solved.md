@@ -22,3 +22,4 @@
 | **#9 (P1, 2026-11-27)** | `Stream.merge_streams()` crashed when `reducer_args`/`processor_args` was `None` | Handled `None` args in `merge_streams()` and `Stream.__init__` (`stream.py:28-32, 90-92`); xfail removed and passing. |
 | **#10 (P1, 2026-11-27)** | `UmapProcessor.last_index()` returned `0` before any emission | Changed to `self._steps.get(layer, 0) - 1` (`processor.py:176`); xfail removed and passing. |
 | **#11 (P1, 2026-11-27)** | `UmapProcessor.centroids_2d()` crashed on empty labels/points | Returned `np.empty((0, pts.shape[1]), dtype=np.float32)` when `ks.size == 0` (`processor.py:197-198`); xfail removed and passing. |
+| **#4 (CUDA) & #12 (2026-11-30)** | `UmapProcessor.process()` called `t.numpy()` without `.detach().cpu()`; `DisplacementFilter` retained autograd graphs | Switched to `t.detach().cpu().numpy()` (`processor.py:114`) and `.detach().clone()` (`filter.py:22, 37`). |

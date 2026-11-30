@@ -23,3 +23,4 @@
 | **#9 (P1, 2026-11-27)** | `ModelNode.to_dict()` crashed when `activation_fn` lacked `__name__` | Used `getattr(self.activation_fn, '__name__', type(self.activation_fn).__name__)` (`modelmapper.py`); xfail removed and passing. |
 | **#10 (P1, 2026-11-27)** | `_MapperInterceptor.target_ops` omitted `F.leaky_relu`, `F.elu`, `F.selu`, `F.prelu`, `F.mish`, `F.hardswish`, `F.hardsigmoid` | Added all 7 activation ops to `target_ops` (`modelmapper.py`); xfail removed and passing. |
 | **#13 (P1, 2026-11-27)** | `extract_layer_io_metrics()` missed `nn.GroupNorm` (`num_channels`) | Added `elif hasattr(module, 'num_channels'):` branch (`modelmapper.py`); xfail removed and passing. |
+| **#3 (`LayerObserver`, 2026-11-30)** | `LayerObserver.on_{pre_forward,forward,backward}_layer` leaked handles on re-registration | Removed existing handle before registering new hook (`layerobserver.py:52-71`). |

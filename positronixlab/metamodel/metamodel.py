@@ -42,11 +42,11 @@ class BaseModel(nn.Module):
         return path
 
     
-    def load(self, path):
+    def load(self, path=None):
         path = self.model_path(path)
         if not os.path.exists(path):
-            return
-        self.load_state_dict(torch.load(path, weights_only=True))
+            return None
+        self.load_state_dict(torch.load(path, map_location=self.device, weights_only=True))
         return path
 
 

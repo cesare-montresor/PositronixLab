@@ -186,10 +186,12 @@ class StreamingClusterTracker:
             self._pending_k_streak = 1
 
         if self._pending_k_streak >= self.debounce_steps:
+            self._pending_k = None
+            self._pending_k_streak = 0
             return new_k
         return self.last_published_k
 
-    def update(self, positions: np.ndarray) -> dict[str, Any] | None:
+    def update(self, positions: np.ndarray | torch.Tensor) -> dict[str, Any] | None:
         """
         Process one timestep of positions for this layer.
 
@@ -198,6 +200,8 @@ class StreamingClusterTracker:
         self.last_stats in that case, e.g. to keep downstream consumers'
         timestamps fresh without redoing any work).
         """
+        if isinstance(positions, torch.Tensor):
+            positions = positions.detach().cpu().numpy()
         drift = self._drift(positions)
         self._steps_since_full_search += 1
         force_full_search = self._steps_since_full_search >= self.full_search_every

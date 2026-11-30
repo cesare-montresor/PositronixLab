@@ -2,6 +2,7 @@
 TemplateVariant: Classes for managing variant definitions and fixed parameter sets.
 """
 
+import copy
 from typing import Any
 
 
@@ -19,23 +20,41 @@ class TemplateVariant:
         description: str = "",
     ):
         self.name = name
-        self.fixed_features: dict[str, Any] = fixed_features or {}
+        self.fixed_features: dict[str, Any] = copy.deepcopy(fixed_features) if fixed_features else {}
         self.description = description
 
     def validate(self, template: Any) -> None:
         """
-        Validates that all fixed features exist in the base template's parameter space.
+        Validates that all fixed features exist in the base template's parameter space
+        and that their values are compatible with the parameter definition.
         """
-        if hasattr(template, "params"):
-            for key in self.fixed_features:
-                if key not in template.params:
+        if not hasattr(template, "params"):
+            raise TypeError(f"Expected a template with a `.params` attribute, got {type(template).__name__}.")
+        for key, val in self.fixed_features.items():
+            if key not in template.params:
+                raise ValueError(
+                    f"Fixed feature '{key}' is not defined in template '{template.name}'."
+                )
+            spec = template.params[key]
+            p_kind = spec.get("type")
+            if p_kind == "derived":
+                raise ValueError(
+                    f"Fixed feature '{key}' cannot fix derived parameter in template '{template.name}'."
+                )
+            if p_kind == "choice" and "values" in spec and val not in spec["values"]:
+                raise ValueError(
+                    f"Fixed feature '{key}'={val!r} is not in allowed choices {spec['values']}."
+                )
+            if p_kind == "range" and "bounds" in spec:
+                lo, hi = spec["bounds"]
+                if not (lo <= val <= hi):
                     raise ValueError(
-                        f"Fixed feature '{key}' is not defined in template '{template.name}'."
+                        f"Fixed feature '{key}'={val!r} is outside range bounds [{lo}, {hi}]."
                     )
 
     def get_fixed_features(self) -> dict[str, Any]:
         """Returns the dictionary for Ax FixedFeatures."""
-        return dict(self.fixed_features)
+        return copy.deepcopy(self.fixed_features)
 
     def matches_trial_parameters(self, parameters: dict[str, Any]) -> bool:
         """
@@ -50,7 +69,7 @@ class TemplateVariant:
     def to_dict(self) -> dict[str, Any]:
         return {
             "name": self.name,
-            "fixed_features": self.fixed_features,
+            "fixed_features": copy.deepcopy(self.fixed_features),
             "description": self.description,
         }
 
