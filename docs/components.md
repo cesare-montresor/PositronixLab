@@ -30,7 +30,7 @@ Unified contract for discovering, applying, and benchmarking functional subnetwo
 ## Models, Datasets & Training
 
 ### `dataprovider`
-`DataConfig`, `DataProvider`, `CompositionalDataProvider`, `DataProviderFactory`, `FastTensorLoader`, and 16 built-in datasets (MNIST, Fashion-MNIST, CIFAR-10/100, Iris, Covertype, Higgs, Add/Mul, Tuple Arithmetic, Permuted MNIST, SCAN, DeepMind Math, Class Removal, CVR Odd-One-Out, CVR SimCLR, SynEval).
+`DataConfig`, `DataProvider`, `CompositionalDataProvider`, `DataProviderFactory`, `FastTensorLoader`, `DatasetComplexity` (`compute_complexity`, `suggest_nas_priors`), and 16 built-in datasets (MNIST, Fashion-MNIST, CIFAR-10/100, Iris, Covertype, Higgs, Add/Mul, Tuple Arithmetic, Permuted MNIST, SCAN, DeepMind Math, Class Removal, CVR Odd-One-Out, CVR SimCLR, SynEval).
 
 ### `metamodel` & `deeplearning`
 - `metamodel`: `MetaModelConfig`, `BaseModel`/`MetaModel` (FC, CNN, DeCNN, RNN builders), `MetaCriterion`/`MetaMetric`, and `MetaTransform`.

@@ -170,13 +170,30 @@ fast_train = make_fast_loader(
 )
 ```
 
+### Dataset Complexity Profiling & NAS Priors
+
+Profile any `DataProvider`, `Dataset`, or `(x, y)` tensor pair across intrinsic dimensionality, linear vs. non-linear separability, boundary overlap, and structural probes (cached on the provider):
+
+```python
+from positronixlab.dataprovider import DataProviderFactory, suggest_nas_priors
+
+dp = DataProviderFactory.create("fashion_mnist", num_workers=0)
+profile = dp.complexity(max_samples=2048)
+print(profile.summary())
+
+priors = suggest_nas_priors(profile)
+print(priors["recommended_families"], priors["hidden_dim_range"], priors["num_layers_range"])
+```
+
+For `CompositionalDataProvider` instances, call `dp.subtask_complexities(max_samples=1024)` to profile every subtask. See [`DATASET_COMPLEXITY_ANALYSIS.md`](DATASET_COMPLEXITY_ANALYSIS.md) for metric definitions and custom modality/task adapters.
+
 ---
 
 ## 7. Running Tests & Examples
 
 ```bash
-# Run offline core unit tests
-.venv/bin/pytest tests/dataprovider/test_dataprovider_core.py -v
+# Run offline core & complexity unit tests
+.venv/bin/pytest tests/dataprovider/ -v
 
 # Run offline CPU example
 .venv/bin/python examples/dataprovider/example_dataprovider.py

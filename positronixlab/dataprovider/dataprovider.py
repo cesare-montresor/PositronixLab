@@ -6,6 +6,7 @@ from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import (
+    TYPE_CHECKING,
     Any,
     Literal,
     Protocol,
@@ -17,6 +18,13 @@ from typing import (
 import numpy as np
 import torch
 from torch.utils.data import DataLoader, Dataset, Sampler, random_split
+
+if TYPE_CHECKING:
+    from positronixlab.dataprovider.complexity import (
+        DatasetComplexity,
+        ModalityType,
+        TaskType,
+    )
 
 SplitName = Literal["train", "val", "test"]
 
@@ -400,6 +408,7 @@ class DataProvider:
         self._train: DataReader | None = None
         self._val: DataReader | None = None
         self._test: DataReader | None = None
+        self._complexity_cache: dict[tuple[Any, ...], DatasetComplexity] = {}
 
     def _split_dataset(
         self,
@@ -498,6 +507,52 @@ class DataProvider:
         if self._test is None and self.dataset_test is not None:
             self._test = self.get_loader("test")
         return self._test
+
+    def complexity(
+        self,
+        *,
+        split: SplitName = "train",
+        max_samples: int = 2048,
+        k: int = 5,
+        seed: int | None = None,
+        modality: ModalityType | str | None = None,
+        task_type: TaskType | str | None = None,
+        encoder: Callable[[torch.Tensor], torch.Tensor] | None = None,
+        compute_masked_predictability: bool | None = None,
+        device: str | torch.device = "cpu",
+        force_recompute: bool = False,
+    ) -> DatasetComplexity:
+        """Compute (and cache) the 4-axis :class:`DatasetComplexity` profile for this provider."""
+        from positronixlab.dataprovider.complexity import compute_complexity
+
+        use_seed = self.seed if seed is None else seed
+        cache_key = (
+            split,
+            max_samples,
+            k,
+            use_seed,
+            modality,
+            task_type,
+            compute_masked_predictability,
+        )
+        if encoder is None and not force_recompute and cache_key in self._complexity_cache:
+            return self._complexity_cache[cache_key]
+
+        result = compute_complexity(
+            self,
+            split=split,
+            max_samples=max_samples,
+            k=k,
+            seed=use_seed,
+            modality=modality,
+            task_type=task_type,
+            encoder=encoder,
+            compute_masked_predictability=compute_masked_predictability,
+            device=device,
+        )
+        if encoder is None:
+            self._complexity_cache[cache_key] = result
+        return result
 
 
 @dataclass
@@ -670,4 +725,30 @@ class CompositionalDataProvider(DataProvider, register=False):
         if loader is None:
             raise ValueError(f"{self.name!r} base split has no test dataset.")
         return loader
+
+    def subtask_complexities(
+        self,
+        *,
+        split: SplitName = "train",
+        max_samples: int = 2048,
+        k: int = 5,
+        seed: int | None = None,
+        device: str | torch.device = "cpu",
+    ) -> dict[str, DatasetComplexity]:
+        """Compute complexity profiles for every subtask registered on this provider."""
+        from positronixlab.dataprovider.complexity import compute_complexity
+
+        use_seed = self.seed if seed is None else seed
+        out: dict[str, DatasetComplexity] = {}
+        for name, sub in self.subtasks.items():
+            ds = getattr(sub, f"dataset_{split}", None) or sub.dataset_train
+            if ds is not None:
+                out[name] = compute_complexity(
+                    ds,
+                    max_samples=max_samples,
+                    k=k,
+                    seed=use_seed,
+                    device=device,
+                )
+        return out
 

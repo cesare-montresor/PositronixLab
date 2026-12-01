@@ -92,10 +92,10 @@ Supports `to_dict()`, `from_dict()`, `with_updates()`, `signature()`, and JSON/Y
   - Class attributes: `default_split = (0.7, 0.3)`, `supports_flatten = False`.
   - `__init__(batch_size=32, split=None, num_workers=None, transforms=None, indexed_dataset=False, root=None, seed=42, shuffle_train=True, drop_last=True, persistent_workers=True, pin_memory=False)`.
   - `_split_dataset(dataset, *, test_dataset=None, split=None, seed=None)`: Handles both 2-way and 3-way splits cleanly.
-  - Lazy `.train` (shuffled when `shuffle_train=True`), `.val`, `.test` properties, plus `get_loader(split, ...)` and `set_epoch(epoch)`.
+  - Lazy `.train` (shuffled when `shuffle_train=True`), `.val`, `.test` properties, plus `get_loader(split, ...)`, `set_epoch(epoch)`, and cached `complexity(...)`.
   - Optional `self.criterion: Optional[nn.Module] = None`.
 - **`SubtaskSplit`** & **`CompositionalDataProvider(DataProvider, register=False)`**:
-  - Multi-subtask contract exposing `subtasks`, `list_subtasks()`, `get_subtask(name)`, `eval_matrix_spec()`, `base_split`, and `{train,val,test}_loader()`.
+  - Multi-subtask contract exposing `subtasks`, `list_subtasks()`, `get_subtask(name)`, `eval_matrix_spec()`, `base_split`, `{train,val,test}_loader()`, and `subtask_complexities(...)`.
 
 ### `DataProviderFactory` (`positronixlab/dataprovider/dataprovider_factory.py`)
 
@@ -108,6 +108,15 @@ Supports `to_dict()`, `from_dict()`, `with_updates()`, `signature()`, and JSON/Y
 - **`materialize_dataset_tensors(dataset) -> tuple[Tensor, Tensor] | None`**: Fast vectorized `(X, Y)` extraction for `AddMulDataset`, `TupleArithmeticDataset`, `BaseTensorDataset`, and `Subset` wrappers when no per-sample transforms are attached.
 - **`FastTensorLoader(x, y, batch_size, shuffle=True, device=None, max_steps=None, subtask=None)`**: In-memory, device-resident batch iterator eliminating PyTorch `DataLoader` Python/IPC overhead.
 - **`make_fast_loader(dataloader, *, device, batch_size, shuffle, preload_to_device=True, max_preload_mb=512.0, max_steps=None, subtask=None) -> Iterable`**: Returns a `FastTensorLoader` when the dataset fits within `max_preload_mb`, otherwise falls back to `dataloader` unchanged.
+
+### Dataset Complexity Profiling (`positronixlab/dataprovider/complexity.py`)
+
+Model-free 4-axis complexity profiling and NAS search-space prior generation (see [`DATASET_COMPLEXITY_ANALYSIS.md`](DATASET_COMPLEXITY_ANALYSIS.md)):
+
+- **`DatasetComplexity`**: Frozen dataclass reporting intrinsic dimensionality (`effective_rank`, `participation_ratio`, `pca_dim_95`, `twonn_dim`, `curvature_ratio`), linear vs. non-linear separability (`linear_score`, `nonlinear_score`, `nonlinearity_gap`, `representation_gap`), decision-boundary overlap (`knn_disagreement`, `intra_inter_ratio`, `worst_class_disagreement`), structural/regime probes (`spatial_autocorr`, `sample_to_complexity`, `label_entropy`, `masked_predictability`, `modality_probes`), and `composite_score` (with `to_dict()` and `summary()`).
+- **Extensible Registries**: `MODALITY_ADAPTERS` (`FlatAdapter`, `SpatialAdapter` 2D/3D, `TimeSeriesAdapter` 1D/continuous seq, `DiscreteSeqAdapter` token IDs) and `TASK_ADAPTERS` (`classification`, `multi_label`, `regression`, `forecasting`, `language_modeling`, `unsupervised`), extensible via `register_modality_adapter()` and `register_task_adapter()`.
+- **`compute_complexity(source, ...)`** & **`DataProvider.complexity(...)`**: Accepts any `DataProvider`, PyTorch `Dataset`, `(x, y)` tuple, or unlabeled tensor (with optional custom `encoder` override); cached on `DataProvider` instances.
+- **`suggest_nas_priors(complexity) -> dict[str, Any]`**: Translates a profile into soft NAS search-space priors (`recommended_families`, `hidden_dim_range`, `num_layers_range`, `dropout_range`, `weight_decay_range`, `latent_dim_range`, `modular_space_size_range`, `positional_encoding_hint`, `mae_mask_ratio_hint`).
 
 ---
 
