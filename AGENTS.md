@@ -1,5 +1,5 @@
 ## Keeping this file current
-Last synced: fc1c978
+Last synced: e0455bc
 
 At the start of every session:
 1. Find commits since the last sync: `git log --oneline <Last synced hash>..HEAD`
@@ -46,12 +46,12 @@ Split from a single monorepo into 4 sibling repos (plus SOTA reference symlinks 
   - `deeplearning/` — `TrainConfig`, `DeeplearningBase`, `DeeplearningTrain` (+ `EarlyStopping`), `DeeplearningEval`.
   - `metamodel/` — `MetaModelConfig`, `BaseModel`/`MetaModel`, `MetaCriterion`, `MetaTransform`.
   - `dataprovider/` — `DataConfig`, `DataReader`/`DataProvider`, `CompositionalDataProvider`, `DataProviderFactory`, `FastTensorLoader` (`fast_loader.py`), `DatasetComplexity`/`compute_complexity`/`suggest_nas_priors` (`complexity.py`), 16 concrete providers (incl. `ClassRemovalDataProvider`, `AddMul`, `TupleArithmetic`, `PermutedMnist`, `SCAN`, `Math`, `CVR`/`CVRSimCLR`/`SynEval`).
-  - `tasks/` — Shared evaluation contract (`SubnetworkMask`, `MaskApplier`, `SubnetworkDiscoverer`, `RandomMaskDiscoverer`, `UntrainedModelBaseline`), PositronixLab's `AtlasDiscoverer`, `ModularityBenchmark` / `CompositionalAblationBenchmark` + structural metrics (`benchmarks.py`), `benchmark_cli.py`, and `compositionality/` (earlier prototype).
+  - `tasks/` — Shared evaluation contract (`SubnetworkMask`, `MaskApplier`, `SubnetworkDiscoverer`, `RandomMaskDiscoverer`, `UntrainedModelBaseline`), PositronixLab's `AtlasDiscoverer` (incl. `calibrate_masks_for_retention`, `strip_output_layer`), `ModularityBenchmark` / `CompositionalAblationBenchmark` + structural & stability metrics (`benchmarks.py`, incl. `pairwise_mask_stability_iou`), `benchmark_cli.py`, and `compositionality/` (earlier prototype).
   - `baselines/` — External SOTA works organized by paper (`csordas/`, `lepori/` incl. pure-PyTorch `ContinuousSparsificationDiscoverer`, `neurosurgeon/`) + shared `ModelLoader` (`save`/`load_bundle`/`load`/`infer_kwargs`), `DataProviderLoader`, `CheckpointStore`/`BaselineArtifactLoader` (`artifacts.py`), `SOTAModel`, `CompositionalDataProvider`.
   - `pipeline/` — `BaseConfig` (`config.py`, YAML/JSON + tuple & PEP 604 optional coercion), `Pipeline` ABC (wraps `parallelazy.PluginManager`), `PipelineOptions` (`pipeline_options.py`, lazy), `PipelineConfig`/`V1`/`V2` (zero `parallelazy` dep).
   - `nas/` — Ax 1.3+ `Experiment`, `TrialConfig`, `TrialPipeline`.
   - `template/` — `TemplateBase`, `TemplateVariant`, `TemplateFactory`, dataset templates, `TemplateAtlasV2` + SOTA templates (`template_sota.py`).
-  - `stats/` — `Reducer` (`Last`/`Ema`/`Mean`/`Window`/`Displacement`), `Processor` (`Umap`/`Overall`), `DisplacementFilter`, `Stream`.
+  - `stats/` — `Reducer` (`Last`/`Ema`/`Mean`/`Window`/`Displacement`), `Processor` (`Umap`/`Overall`), `DisplacementFilter`, `Stream`, and paired/summary statistics (`hypothesis.py`: `mean_std_ci95`, `paired_ttest_p`, `paired_cohens_d`, `pearson_r`).
   - `modularui/` — Thread-safe Dash/Plotly/Cytoscape view store (`ModularUI`, `UILocks`, `layouts`, `docks`, `components`, `plots`).
   - `utils/` — Misc helpers (`process_start_spawn`, `seed_everything`, `session_path`, `save_data`/`load_data`, `atomic_write_json`, `to_plain_python`) and `ResourceMonitor` (`telemetry.py`).
 - `.github/workflows/ci.yml` — CI running `ruff`, `mypy`, `pyright`, and `pytest`.
