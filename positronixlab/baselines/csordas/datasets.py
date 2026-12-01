@@ -282,6 +282,7 @@ class TupleArithmeticDataset(_BaseTupleArithmeticDataset):
         n_digits: int = 1,
         op: Literal["add", "mul"] = "add",
         restrict_tuple: int | None = None,
+        target_mode: TargetMode = "integer",
         seed: int = 0x12345678,
     ) -> None:
         super().__init__(
@@ -291,7 +292,7 @@ class TupleArithmeticDataset(_BaseTupleArithmeticDataset):
             n_samples=n_samples,
             op=op,
             restrict_tuple=restrict_tuple,
-            target_mode="integer",
+            target_mode=target_mode,
             seed=seed,
         )
 
@@ -307,6 +308,7 @@ class TupleArithmeticDataProvider(_BaseTupleArithmeticDataProvider, register=Fal
         n_tuples: int = 2,
         n_digits: int = 1,
         op: Literal["add", "mul"] = "add",
+        target_mode: TargetMode = "integer",
         batch_size: int = 64,
         seed: int = 0x12345678,
         **kwargs: Any,
@@ -318,7 +320,7 @@ class TupleArithmeticDataProvider(_BaseTupleArithmeticDataProvider, register=Fal
             n_val=n_val,
             n_test=n_test,
             op=op,
-            target_mode="integer",
+            target_mode=target_mode,
             seed=seed,
             batch_size=batch_size,
             **kwargs,
@@ -334,6 +336,7 @@ class AddMulDataset(_BaseAddMulDataset):
         n_samples: int = 4096,
         n_digits: int = 1,
         restrict_op: str | None = None,
+        target_mode: TargetMode = "integer",
         seed: int = 0x12345678,
     ) -> None:
         super().__init__(
@@ -341,7 +344,7 @@ class AddMulDataset(_BaseAddMulDataset):
             n_samples=n_samples,
             n_digits=n_digits,
             restrict_op=restrict_op,
-            target_mode="integer",
+            target_mode=target_mode,
             seed=seed,
         )
 
@@ -355,6 +358,7 @@ class AddMulDataProvider(_BaseAddMulDataProvider, register=False):
         n_val: int = 512,
         n_test: int = 512,
         n_digits: int = 1,
+        target_mode: TargetMode = "integer",
         batch_size: int = 64,
         seed: int = 0x12345678,
         **kwargs: Any,
@@ -364,7 +368,7 @@ class AddMulDataProvider(_BaseAddMulDataProvider, register=False):
             n_train=n_train,
             n_val=n_val,
             n_test=n_test,
-            target_mode="integer",
+            target_mode=target_mode,
             seed=seed,
             batch_size=batch_size,
             **kwargs,

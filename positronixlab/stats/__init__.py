@@ -1,4 +1,10 @@
 from positronixlab.stats.filter import DisplacementFilter
+from positronixlab.stats.hypothesis import (
+    mean_std_ci95,
+    paired_cohens_d,
+    paired_ttest_p,
+    pearson_r,
+)
 from positronixlab.stats.processor import (
     PROCESSORS,
     OverallProcessor,
@@ -30,4 +36,8 @@ __all__ = [
     "Stream",
     "UmapProcessor",
     "WindowReducer",
+    "mean_std_ci95",
+    "paired_cohens_d",
+    "paired_ttest_p",
+    "pearson_r",
 ]

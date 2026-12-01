@@ -11,6 +11,7 @@ from __future__ import annotations
 import csv
 import json
 import math
+import statistics
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -760,3 +761,34 @@ class CompositionalAblationBenchmark:
             results=results,
             metadata={"compositional_summary": compositional_summary},
         )
+
+
+def pairwise_mask_stability_iou(
+    masks_per_seed: Sequence[Mapping[str, SubnetworkMask]],
+    *,
+    use_unit_mask: bool = True,
+) -> float | None:
+    """Compute mean pairwise IoU across seeds for shared subtask masks.
+
+    Parameters
+    ----------
+    masks_per_seed:
+        Sequence of per-seed mappings ``subtask_name -> SubnetworkMask``.
+    use_unit_mask:
+        When True (default), project masks via :meth:`SubnetworkMask.to_unit_mask`
+        before computing IoU so weight- and unit-level masks compare cleanly.
+    """
+    if len(masks_per_seed) < 2:
+        return None
+    ious: list[float] = []
+    for i in range(len(masks_per_seed)):
+        for j in range(i + 1, len(masks_per_seed)):
+            common = set(masks_per_seed[i].keys()) & set(masks_per_seed[j].keys())
+            for sub in common:
+                m_i = masks_per_seed[i][sub]
+                m_j = masks_per_seed[j][sub]
+                if use_unit_mask:
+                    m_i = m_i.to_unit_mask()
+                    m_j = m_j.to_unit_mask()
+                ious.append(float(m_i.iou(m_j)))
+    return statistics.mean(ious) if ious else None

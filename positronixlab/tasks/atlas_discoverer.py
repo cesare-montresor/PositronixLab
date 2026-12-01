@@ -10,7 +10,7 @@ be benchmarked head-to-head against ``NeuroSurgeonDiscoverer`` and
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from typing import Any, Literal
 
 import torch
@@ -28,7 +28,7 @@ from positronixlab.modularspace.config import LayerSpaceConfig
 from positronixlab.modularspace.layerspace import LayerSpace
 from positronixlab.tasks.discoverer import SubnetworkDiscoverer
 from positronixlab.tasks.discoverer import unpack_batch as _unpack_batch
-from positronixlab.tasks.masks import SubnetworkMask
+from positronixlab.tasks.masks import MaskApplier, SubnetworkMask
 from positronixlab.utils.telemetry import ResourceMonitor
 
 logger = logging.getLogger(__name__)
@@ -565,6 +565,99 @@ class AtlasDiscoverer(SubnetworkDiscoverer):
             )
             for f in fractions
         ]
+
+    @staticmethod
+    def strip_output_layer(
+        model: nn.Module,
+        masks: dict[str, SubnetworkMask],
+    ) -> str | None:
+        """Remove the final maskable output head layer from ``masks`` in-place (if depth > 1).
+
+        Returns the removed layer name, or ``None`` if no output layer was stripped.
+        """
+        maskable = get_maskable_layer_names(model)
+        if len(maskable) <= 1:
+            return None
+        out_layer = maskable[-1]
+        for smask in masks.values():
+            smask.masks.pop(out_layer, None)
+            if smask.scores is not None:
+                smask.scores.pop(out_layer, None)
+        return out_layer
+
+    def calibrate_masks_for_retention(
+        self,
+        model: nn.Module,
+        clusters_by_layer: dict[str, torch.Tensor],
+        raw_masks: dict[str, SubnetworkMask],
+        subtask_dataloaders: dict[str, Iterable[Any]],
+        eval_fn: Callable[[nn.Module, Iterable[Any]], float],
+        *,
+        target_retention_ratio: float,
+        candidate_fractions: Sequence[float] = (
+            0.30,
+            0.40,
+            0.50,
+            0.60,
+            0.65,
+            0.70,
+            0.75,
+            0.80,
+            0.85,
+            0.90,
+            0.95,
+            1.00,
+        ),
+        exclude_output_layer: bool = True,
+    ) -> tuple[dict[str, SubnetworkMask], list[float]]:
+        """Post-hoc retention calibration: pick the sparsest cluster fraction per subtask
+        whose retained accuracy stays ``>= target_retention_ratio * base_acc``.
+
+        Returns ``(calibrated_masks, chosen_fractions)``.
+        """
+        ratio = float(target_retention_ratio)
+        maskable = get_maskable_layer_names(model)
+        out_layer = maskable[-1] if (exclude_output_layer and len(maskable) > 1) else None
+
+        calibrated_masks: dict[str, SubnetworkMask] = {}
+        chosen_fracs: list[float] = []
+        for subtask_name, raw_mask in raw_masks.items():
+            if raw_mask.scores is None:
+                calibrated_masks[subtask_name] = raw_mask
+                continue
+            loader = subtask_dataloaders[subtask_name]
+            base_acc = float(eval_fn(model, loader))
+            target_acc = ratio * base_acc
+            chosen_mask = raw_mask
+            chosen_frac = float(self.top_cluster_fraction)
+
+            for cand_frac in candidate_fractions:
+                cand_mask = self._clusters_to_unit_mask(
+                    clusters_by_layer,
+                    raw_mask.scores,
+                    mask_name=subtask_name,
+                    extra_metadata={
+                        **raw_mask.metadata,
+                        "calibrated_target_retention_ratio": ratio,
+                    },
+                    top_cluster_fraction=float(cand_frac),
+                )
+                if out_layer is not None:
+                    cand_mask.masks.pop(out_layer, None)
+                    if cand_mask.scores is not None:
+                        cand_mask.scores.pop(out_layer, None)
+                with MaskApplier(model, cand_mask, mode="retain"):
+                    ret_acc = float(eval_fn(model, loader))
+                chosen_mask = cand_mask
+                chosen_frac = float(cand_frac)
+                if ret_acc >= target_acc:
+                    break
+
+            chosen_mask.metadata["calibrated_top_cluster_fraction"] = chosen_frac
+            calibrated_masks[subtask_name] = chosen_mask
+            chosen_fracs.append(chosen_frac)
+
+        return calibrated_masks, chosen_fracs
 
     def discover(
         self,

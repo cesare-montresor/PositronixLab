@@ -12,6 +12,7 @@ from positronixlab.tasks.benchmarks import (
     evaluate_half_mask_control,
     evaluate_stability,
     make_accuracy_fn,
+    pairwise_mask_stability_iou,
     resolve_subtask_criterion,
 )
 from positronixlab.tasks.discoverer import (
@@ -46,6 +47,7 @@ __all__ = [
     "evaluate_half_mask_control",
     "evaluate_stability",
     "make_accuracy_fn",
+    "pairwise_mask_stability_iou",
     "resolve_subtask_criterion",
     "unpack_batch",
 ]
