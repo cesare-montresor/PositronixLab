@@ -3,10 +3,13 @@ import torch
 from torch import nn
 
 from positronixlab.spacemath import (
+    REDUCERS,
+    REDUCERS_BY_ARCH,
     ActivationType,
     LayerType,
     SpaceMath,
     SpaceType,
+    activations_to_scores,
     contrast_distance_linear,
     contrast_distance_log,
     contrast_softmax_ce,
@@ -19,6 +22,7 @@ from positronixlab.spacemath import (
     mask_cluster_membership,
     mask_global_scope,
     reduce_conv_l2,
+    reduce_conv_local_topk,
     reduce_conv_locality,
     reduce_conv_max,
     reduce_conv_mean_abs,
@@ -217,6 +221,77 @@ def test_reducers_shapes_and_3d_linear():
     out_loc = reduce_conv_locality(c2, locality_weight=0.5, spatial_radius=3)
     assert out_loc.shape == (4, 8)
     assert torch.isfinite(out_loc).all()
+
+
+def test_reduce_conv_local_topk_shapes_and_edge_cases():
+    # 2D pass-through
+    x2 = torch.randn(3, 6)
+    assert torch.equal(reduce_conv_local_topk(x2), x2)
+
+    # 3D (Conv1d), 4D (Conv2d), 5D (Conv3d), and tiny spatial maps (1x1, 2x2)
+    for shape in [(4, 8, 10), (4, 8, 7, 7), (4, 8, 1, 1), (4, 8, 2, 2), (2, 6, 4, 5, 5)]:
+        out = reduce_conv_local_topk(torch.randn(*shape), spatial_radius=3, active_q=0.75)
+        assert out.shape == (shape[0], shape[1])
+        assert torch.isfinite(out).all()
+
+
+def test_reduce_conv_local_topk_numerosity_gamma_behavior():
+    # 10x10 patches (spatial_radius=1 => 100 patches), 4 channels:
+    #   ch 0 ("ball") : 2 patches at 3.0
+    #   ch 1 ("grass"): 70 patches at 1.0
+    #   ch 2 ("fluke"): 1 patch at 2.0
+    #   ch 3 ("dead") : all 0.0
+    # Disjoint patch regions so top_n=1 gives exact counts (2, 70, 1, 0) on active patches
+    # and we fill remaining 27 patches with channel 3 = -1.0, channel 1 = 1.0 -> 97 grass?
+    # Better: use 10x10 where ch0 wins 2 patches (3.0), ch1 wins 70 patches (1.0),
+    # ch2 wins 1 patch (2.0), and ch3 is -1.0 everywhere so it never wins top_n=1.
+    # For the remaining 27 patches, give ch1=1.0 -> total 97? Let's use 1x73 spatial (Conv1d)
+    # so exact counts are 2 (ball), 70 (grass), 1 (fluke), 0 (dead)!
+    x = torch.full((1, 4, 73), -1.0)
+    x[0, 3, :] = -2.0  # dead / always beaten -> count = 0
+    x[0, 0, :2] = 3.0  # ball: 2 patches @ 3.0
+    x[0, 1, 2:72] = 1.0  # grass: 70 patches @ 1.0
+    x[0, 2, 72:73] = 2.0  # fluke: 1 patch @ 2.0
+
+    # gamma=0.0 -> pure conditional mean: ball=3.0, grass=1.0, fluke=2.0, dead=0.0
+    r0 = reduce_conv_local_topk(x, spatial_radius=1, top_n=1, gamma=0.0)[0]
+    assert torch.allclose(r0, torch.tensor([3.0, 1.0, 2.0, 0.0]), atol=1e-5)
+
+    # gamma=0.25 (default) -> sublinear numerosity: ball > grass > fluke > dead == 0
+    r_def = reduce_conv_local_topk(x, spatial_radius=1, top_n=1)[0]
+    assert r_def[0].item() == pytest.approx(3.0 * (2.0**0.25), rel=1e-5)
+    assert r_def[1].item() == pytest.approx(1.0 * (70.0**0.25), rel=1e-5)
+    assert r_def[2].item() == pytest.approx(2.0 * (1.0**0.25), rel=1e-5)
+    assert r_def[3].item() == pytest.approx(0.0, abs=1e-7)
+    assert r_def[0] > r_def[1] > r_def[2] > r_def[3]
+
+    # gamma=1.0 -> pure sum: grass=70.0 >> ball=6.0 > fluke=2.0 > dead=0.0
+    r1 = reduce_conv_local_topk(x, spatial_radius=1, top_n=1, gamma=1.0)[0]
+    assert torch.allclose(r1, torch.tensor([6.0, 70.0, 2.0, 0.0]), atol=1e-5)
+
+
+def test_activations_to_scores_with_conv_local_topk():
+    fmap = torch.randn(4, 16, 8, 8)
+    scores = activations_to_scores(
+        fmap,
+        layer_type="conv",
+        reducer="conv_local_topk",
+        score_method="quantile",
+        active_q=0.75,
+        spatial_radius=3,
+        numerosity_gamma=0.25,
+    )
+    assert scores.shape == (4, 16)
+    assert torch.isfinite(scores).all()
+    assert scores.min() >= -1.0 - 1e-5
+    assert scores.max() <= 1.0 + 1e-5
+
+
+def test_reducers_by_arch_matches_flat_registry():
+    assert set(REDUCERS_BY_ARCH.keys()) == {"linear", "conv", "sequence"}
+    flattened = {k: v for group in REDUCERS_BY_ARCH.values() for k, v in group.items()}
+    assert flattened == REDUCERS
+    assert "conv_local_topk" in REDUCERS_BY_ARCH["conv"]
 
 
 def test_scoring_sign_preserving_and_softmax():

@@ -68,6 +68,74 @@ def reduce_conv_max(activations: Tensor, **kwargs) -> Tensor:
     return activations.reshape(B, C, -1).amax(dim=2)
 
 
+def reduce_conv_local_topk(
+    activations: Tensor,
+    *,
+    spatial_radius: int = 3,
+    active_q: float = 0.8,
+    top_n: int | None = None,
+    gamma: float = 0.25,
+    stride: int | None = None,
+    **kwargs,
+) -> Tensor:
+    """
+    Two-level (local -> global) Conv reducer:
+      1. Locally average-pool feature maps into patches (sized by `spatial_radius`).
+      2. Within each patch, select the top-N most active channels (`top_n`, or
+         derived from `active_q` as `round((1 - active_q) * C)`).
+      3. Aggregate each channel's winning local activations across patches using
+         sublinear numerosity weighting: `mean_active * (count ** gamma) = sum / count ** (1 - gamma)`.
+         - `gamma = 0.0`: pure conditional mean over winning patches (area-invariant).
+         - `gamma = 0.25` (default): sublinear numerosity (localized objects and broad
+           backgrounds both rank high while 1-patch flukes drop behind).
+         - `gamma = 1.0`: pure sum over winning patches (linear in spatial area).
+
+    Supports 2D pass-through `(bs, C)` and 3D/4D/5D (`Conv1d`/`Conv2d`/`Conv3d`) tensors.
+    """
+    if activations.ndim == 2:
+        return activations
+
+    B, C = activations.shape[:2]
+    k = max(1, int(spatial_radius))
+
+    if activations.ndim == 3:
+        L = activations.shape[2]
+        kl = min(k, L)
+        sl = kl if stride is None else max(1, int(stride))
+        pooled = F.avg_pool1d(activations, kernel_size=kl, stride=sl, ceil_mode=True)
+    elif activations.ndim == 4:
+        H, W = activations.shape[2], activations.shape[3]
+        kh, kw = min(k, H), min(k, W)
+        sh = kh if stride is None else max(1, int(stride))
+        sw = kw if stride is None else max(1, int(stride))
+        pooled = F.avg_pool2d(activations, kernel_size=(kh, kw), stride=(sh, sw), ceil_mode=True)
+    elif activations.ndim == 5:
+        D, H, W = activations.shape[2], activations.shape[3], activations.shape[4]
+        kd, kh, kw = min(k, D), min(k, H), min(k, W)
+        sd = kd if stride is None else max(1, int(stride))
+        sh = kh if stride is None else max(1, int(stride))
+        sw = kw if stride is None else max(1, int(stride))
+        pooled = F.avg_pool3d(
+            activations, kernel_size=(kd, kh, kw), stride=(sd, sh, sw), ceil_mode=True
+        )
+    else:
+        pooled = activations
+
+    patches = pooled.reshape(B, C, -1)
+    if top_n is not None:
+        k_chan = max(1, min(C, int(top_n)))
+    else:
+        k_chan = max(1, min(C, round((1.0 - float(active_q)) * C)))
+
+    topk_idx = torch.topk(patches, k=k_chan, dim=1, largest=True, sorted=False).indices
+    mask = torch.zeros_like(patches)
+    mask.scatter_(1, topk_idx, 1.0)
+
+    count = mask.sum(dim=2)
+    masked_sum = (patches * mask).sum(dim=2)
+    return masked_sum / count.clamp_min(1.0).pow(1.0 - float(gamma))
+
+
 def reduce_seq_mean(activations: Tensor, **kwargs) -> Tensor:
     """Sequence activations (bs, T, U) -> (bs, U) via mean over sequence dim."""
     if activations.ndim == 2:
@@ -104,16 +172,27 @@ def reduce_seq_energy(activations: Tensor, **kwargs) -> Tensor:
     return activations.reshape(activations.shape[0], -1)
 
 
+REDUCERS_BY_ARCH: dict[str, dict[str, Callable[..., Tensor]]] = {
+    "linear": {
+        "linear": reduce_linear,
+    },
+    "conv": {
+        "conv_local_topk": reduce_conv_local_topk,
+        "conv_locality": reduce_conv_locality,
+        "conv_l2": reduce_conv_l2,
+        "conv_mean_abs": reduce_conv_mean_abs,
+        "conv_max": reduce_conv_max,
+    },
+    "sequence": {
+        "seq_mean": reduce_seq_mean,
+        "seq_max": reduce_seq_max,
+        "seq_cls": reduce_seq_cls,
+        "seq_energy": reduce_seq_energy,
+    },
+}
+
 REDUCERS: dict[str, Callable[..., Tensor]] = {
-    "linear": reduce_linear,
-    "conv_locality": reduce_conv_locality,
-    "conv_l2": reduce_conv_l2,
-    "conv_mean_abs": reduce_conv_mean_abs,
-    "conv_max": reduce_conv_max,
-    "seq_mean": reduce_seq_mean,
-    "seq_max": reduce_seq_max,
-    "seq_cls": reduce_seq_cls,
-    "seq_energy": reduce_seq_energy,
+    name: fn for group in REDUCERS_BY_ARCH.values() for name, fn in group.items()
 }
 
 DEFAULT_REDUCER_BY_LAYER: dict[str, str] = {

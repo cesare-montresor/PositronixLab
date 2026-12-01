@@ -173,6 +173,7 @@ def activations_to_scores(
     active_q: float = 0.8,
     cnn_locality_weight: float = 0.5,
     spatial_radius: int = 3,
+    numerosity_gamma: float = 0.25,
     score_scale: float = 2.0,
     relu_zero_guard: bool = False,
     eps: float = 1e-8,
@@ -188,6 +189,8 @@ def activations_to_scores(
         x,
         locality_weight=cnn_locality_weight,
         spatial_radius=spatial_radius,
+        active_q=active_q,
+        gamma=numerosity_gamma,
         eps=eps,
     )
 

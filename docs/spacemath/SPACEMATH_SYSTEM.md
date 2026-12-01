@@ -45,6 +45,7 @@ Reducers collapse architecture-specific activations into per-unit scalar summari
 | :--- | :--- | :--- | :--- |
 | `"linear"` | `reduce_linear` | `(bs, U)`, `(bs, T, U)`, or `(bs, ...)` | Identity for 2D; `mean(dim=1)` for 3D; flattens trailing dims for 4D+ |
 | `"conv_locality"` | `reduce_conv_locality` | `(bs, C)`, `(bs, C, L)`, or `(bs, C, H, W)` | Pass-through for 2D; L2 over `dim=2` for 3D; blend of per-channel L2 norm and local max-pool concentration for 4D |
+| `"conv_local_topk"` | `reduce_conv_local_topk` | `(bs, C)` or `(bs, C, ...)` (1D/2D/3D) | Local `avg_pool` patches (`spatial_radius`) $\to$ per-patch top-$N$ channels (`top_n` or `active_q`) $\to$ global aggregation with sublinear numerosity $\bar{P} \cdot n^\gamma$ (default $\gamma = 0.25$) |
 | `"conv_l2"` | `reduce_conv_l2` | `(bs, C, ...)` | Per-channel spatial L2 norm |
 | `"conv_mean_abs"` | `reduce_conv_mean_abs` | `(bs, C, ...)` | Per-channel spatial mean of `|x|` |
 | `"conv_max"` | `reduce_conv_max` | `(bs, C, ...)` | Per-channel spatial maximum |
@@ -53,7 +54,7 @@ Reducers collapse architecture-specific activations into per-unit scalar summari
 | `"seq_cls"` | `reduce_seq_cls` | `(bs, T, U)` | First / CLS token slice (`activations[:, 0, :]`) |
 | `"seq_energy"` | `reduce_seq_energy` | `(bs, T, U)` | L2 norm over sequence dimension (`dim=1`) |
 
-`DEFAULT_REDUCER_BY_LAYER` maps `"linear" -> "linear"`, `"conv" / "conv2d" -> "conv_locality"`, `"conv1d" -> "conv_l2"`, and `"rnn" / "lstm" / "transformer" -> "seq_mean"`.
+`REDUCERS_BY_ARCH` groups the same reducers by architecture family (`"linear"`, `"conv"`, `"sequence"`), and `REDUCERS` is derived as their flat union. `DEFAULT_REDUCER_BY_LAYER` maps `"linear" -> "linear"`, `"conv" / "conv2d" -> "conv_locality"`, `"conv1d" -> "conv_l2"`, and `"rnn" / "lstm" / "transformer" -> "seq_mean"`.
 
 ### 2.3 Activation Scoring (`scoring.py`)
 

@@ -64,7 +64,7 @@ loss.backward()
 
 ## 2. Scoring Convolutional & Sequence Activations
 
-Pass 4D `(bs, C, H, W)` feature maps with `layer_type="conv"` and a spatial reducer (`"conv_locality"`, `"conv_l2"`, `"conv_mean_abs"`, or `"conv_max"`), or 3D `(bs, T, U)` sequence activations with `layer_type="transformer"`/`"lstm"`/`"rnn"` and a sequence reducer (`"seq_mean"`, `"seq_max"`, `"seq_cls"`, or `"seq_energy"`):
+Pass 4D `(bs, C, H, W)` feature maps with `layer_type="conv"` and a spatial reducer (`"conv_local_topk"`, `"conv_locality"`, `"conv_l2"`, `"conv_mean_abs"`, or `"conv_max"`), or 3D `(bs, T, U)` sequence activations with `layer_type="transformer"`/`"lstm"`/`"rnn"` and a sequence reducer (`"seq_mean"`, `"seq_max"`, `"seq_cls"`, or `"seq_energy"`):
 
 ```python
 from torch import nn
@@ -74,11 +74,13 @@ fmap = torch.randn(16, 32, 7, 7)
 scores = activations_to_scores(
     fmap,
     layer_type="conv",
-    reducer="conv_l2",
+    reducer="conv_local_topk",
     score_method="quantile",
     activation_fn=nn.ReLU(),
     apply_activation=True,
     active_q=0.75,
+    spatial_radius=3,
+    numerosity_gamma=0.25,
 )
 # scores.shape == (16, 32)
 

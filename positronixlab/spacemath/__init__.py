@@ -23,8 +23,10 @@ from positronixlab.spacemath.losses import (
 from positronixlab.spacemath.reducers import (
     DEFAULT_REDUCER_BY_LAYER,
     REDUCERS,
+    REDUCERS_BY_ARCH,
     get_reducer,
     reduce_conv_l2,
+    reduce_conv_local_topk,
     reduce_conv_locality,
     reduce_conv_max,
     reduce_conv_mean_abs,
@@ -86,9 +88,11 @@ __all__ = [
     # Architecture reducers
     "DEFAULT_REDUCER_BY_LAYER",
     "REDUCERS",
+    "REDUCERS_BY_ARCH",
     "get_reducer",
     "reduce_linear",
     "reduce_conv_locality",
+    "reduce_conv_local_topk",
     "reduce_conv_l2",
     "reduce_conv_mean_abs",
     "reduce_conv_max",
