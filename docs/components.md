@@ -4,7 +4,13 @@ High-level overview of the core subsystems in `positronixlab`. For detailed arch
 
 ## Core Atlas Pipeline
 
-### `modularobserver`
+### `modelprobe` *(Observer v2)*
+Zero-mutation observation and intervention for arbitrary PyTorch `nn.Module`s (`docs/modelprobe/MODELPROBE_SYSTEM.md`, `MODELPROBE_USAGE.md`):
+- `ModelTopology` & `LayerFilter`: unified layer discovery/metrics (`extract_layer_metrics`), true tensor-ID dataflow DAG tracing (residual skips, parallel branches, in-place op detection), and Cytoscape export.
+- `FXTap` / `FXTapWrapper`, `AsyncHookTap`, & `BlockingHookTap`: `torch.compile`-native external FX side-taps (zero graph breaks, clean `state_dict()`), O(1) non-blocking eager hooks, and synchronous forward/backward intervention hooks.
+- `ActivationBus` & `LayerPort`: async worker + dedicated CUDA side-stream + pinned D2H staging with pluggable backpressure (`UnboundedPolicy`, `BoundedPolicy`, `ExternalPacingPolicy`).
+
+### `modularobserver` *(Legacy Observer v1)*
 Non-invasive observation of arbitrary PyTorch models (`nn.Linear`, `nn.Conv*d`, `nn.RNN`/`LSTM`/`GRU`, attention/projection layers):
 - `ModelMapper`: static + `TorchFunctionMode` dynamic computation-graph tracing and Cytoscape export.
 - `ModularObserver` & `LayerObserver`: configurable forward/backward hook registration without modifying the base model's gradient graph.

@@ -13,7 +13,7 @@ It builds a decoupled, vector-space **"brain atlas"** of a model's computation u
 ## Key Features
 
 * **Decoupled Modular Space (`modularspace`, `spacemath`)** — Maps detached layer activations to `[-1, 1]` functional scores and optimizes per-layer unit embeddings (`[num_cus, space_dim]`) via composable contrastive objectives (`SpaceStep`, presets, `torch.compile`-accelerated primitives) without backpropagating into the base model.
-* **Non-Invasive Model Observation (`modularobserver`)** — Static and dynamic (`TorchFunctionMode`) computation-graph tracing (`ModelMapper`) with configurable hook registration (`ModularObserver`, `LayerObserver`) and Cytoscape graph export.
+* **Non-Invasive Model Observation & Probing (`modelprobe`, `modularobserver`)** — Zero-mutation external side-taps (`ModelProbe`, `FXTap` with `torch.compile` support, `AsyncHookTap` + CUDA side-stream `ActivationBus` with pluggable backpressure, `BlockingHookTap` for forward/backward interventions, and true tensor-ID dataflow DAG tracing) alongside legacy `ModelMapper` / `ModularObserver`.
 * **Adaptive Clustering & Identity Tracking (`modularcluster`, `modularspace`)** — FAISS-backed adaptive K-Means, streaming clustering, and persistent cluster identity tracking (`ClusterIdentityTracker`, `StreamingClusterTracker`) across training epochs.
 * **Unified Subnetwork Evaluation Contract (`tasks`)** — Canonical `SubnetworkMask`, non-destructive `MaskApplier` (zero, mean, resample, retain, and inverse ablation modes), `AtlasDiscoverer`, and `ModularityBenchmark` for apples-to-apples comparisons.
 * **SOTA Baselines Included (`baselines`)** — Unified `ModelLoader`, `DataProviderLoader`, and discoverers for **Csordás et al.** (Gumbel-Sigmoid weight masking, Add/Mul, Tuple Arithmetic, Permuted MNIST), **Lepori et al.** (CVR / SynEval odd-one-out), and **NeuroSurgeon** (continuous sparsification, hard concrete, magnitude pruning).
@@ -122,7 +122,8 @@ See [examples/tasks/example_atlas_vs_sota.py](https://github.com/cesare-montreso
 | :--- | :--- |
 | `positronixlab.spacemath` | Functional scoring, contrastive kernels, weighting, losses, reducers, and `torch.compile` utilities |
 | `positronixlab.modularspace` | `LayerSpace`, `LayerSpaceConfig`, `SpaceStep`, presets, `ModularSpace`, and `ClusterIdentityTracker` |
-| `positronixlab.modularobserver` | `ModelMapper` (static + dynamic graph tracing), `ModularObserver`, and `LayerObserver` |
+| `positronixlab.modelprobe` | Observer v2: `ModelProbe`, `ModelTopology` (true dataflow DAG), `ActivationBus`/`LayerPort`, `FXTap` (`torch.compile`), `AsyncHookTap`, and `BlockingHookTap` |
+| `positronixlab.modularobserver` | Legacy `ModelMapper` (static + dynamic graph tracing), `ModularObserver`, `LayerObserver`, and `ActivationCache` |
 | `positronixlab.modularcluster` | Adaptive FAISS K-Means (`ModularClusterKmeans`) and `StreamingClusterTracker` |
 | `positronixlab.tasks` | `SubnetworkMask`, `MaskApplier`, `SubnetworkDiscoverer`, `AtlasDiscoverer`, and `ModularityBenchmark` |
 | `positronixlab.baselines` | Csordás, Lepori, and NeuroSurgeon adapters, models, datasets, `ModelLoader`, and `DataProviderLoader` |
