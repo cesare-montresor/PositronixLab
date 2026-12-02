@@ -1,5 +1,5 @@
 ## Keeping this file current
-Last synced: e0455bc
+Last synced: 1f9b108
 
 At the start of every session:
 1. Find commits since the last sync: `git log --oneline <Last synced hash>..HEAD`
@@ -41,7 +41,8 @@ Split from a single monorepo into 4 sibling repos (plus SOTA reference symlinks 
 - `positronixlab/` — Pure library source code (no `tests/`, `docs/`, `examples/`, or `legacy/`):
   - `spacemath/` — Modular primitives (`scoring.py`, `contrast.py`, `weighting.py`, `losses.py`, `reducers.py`, `space_type.py`, `sigreg.py`), `SpaceMath`, and `common.py` (`torch.compile` wrappers, tensor helpers, `effective_rank`).
   - `modularspace/` — `LayerSpace`, `LayerSpaceConfig`, `SpaceStep`, `SpaceEarlyStopper` (`early_stopping.py`), `presets.py`, `ModularSpace`, `ModularOverSpace`, and `custertracker.py` [sic].
-  - `modularobserver/` — `ModelMapper` (static + `TorchFunctionMode` dynamic graph tracing, Cytoscape export), `ModularObserver` (configurable `observable_types` / `target_layers` / `exclude_patterns`), `LayerObserver`, and `ActivationCache` (`activation_cache.py`, lazy-exported, no `parallelazy`).
+  - `modelprobe/` — Observer v2 (zero `parallelazy` dep): `ModelTopology` (unified `LayerFilter`/`extract_layer_metrics`, tensor-ID dataflow DAG + in-place op detection), `ActivationBus`/`LayerPort` (CUDA side-stream + `UnboundedPolicy`/`BoundedPolicy`/`ExternalPacingPolicy`), `FXTap` (`torch.compile`-native external FX wrapper), `AsyncHookTap`, `BlockingHookTap`, and `ModelProbe`.
+  - `modularobserver/` — Legacy `ModelMapper` (static + `TorchFunctionMode` dynamic graph tracing, Cytoscape export), `ModularObserver` (configurable `observable_types` / `target_layers` / `exclude_patterns`), `LayerObserver`, and `ActivationCache` (`activation_cache.py`, lazy-exported, no `parallelazy`).
   - `modularcluster/` — Adaptive FAISS K-Means (`ModularClusterKmeans`), streaming K-Means, `StreamingClusterTracker`.
   - `deeplearning/` — `TrainConfig`, `DeeplearningBase`, `DeeplearningTrain` (+ `EarlyStopping`), `DeeplearningEval`.
   - `metamodel/` — `MetaModelConfig`, `BaseModel`/`MetaModel`, `MetaCriterion`, `MetaTransform`.
