@@ -282,8 +282,8 @@ class TupleArithmeticDataset(_BaseTupleArithmeticDataset):
         n_digits: int = 1,
         op: Literal["add", "mul"] = "add",
         restrict_tuple: int | None = None,
-        target_mode: TargetMode = "integer",
         seed: int = 0x12345678,
+        target_mode: TargetMode = "integer",
     ) -> None:
         super().__init__(
             split="train",
@@ -308,9 +308,9 @@ class TupleArithmeticDataProvider(_BaseTupleArithmeticDataProvider, register=Fal
         n_tuples: int = 2,
         n_digits: int = 1,
         op: Literal["add", "mul"] = "add",
-        target_mode: TargetMode = "integer",
         batch_size: int = 64,
         seed: int = 0x12345678,
+        target_mode: TargetMode = "integer",
         **kwargs: Any,
     ) -> None:
         super().__init__(
@@ -336,8 +336,8 @@ class AddMulDataset(_BaseAddMulDataset):
         n_samples: int = 4096,
         n_digits: int = 1,
         restrict_op: str | None = None,
-        target_mode: TargetMode = "integer",
         seed: int = 0x12345678,
+        target_mode: TargetMode = "integer",
     ) -> None:
         super().__init__(
             split="train",
@@ -358,9 +358,9 @@ class AddMulDataProvider(_BaseAddMulDataProvider, register=False):
         n_val: int = 512,
         n_test: int = 512,
         n_digits: int = 1,
-        target_mode: TargetMode = "integer",
         batch_size: int = 64,
         seed: int = 0x12345678,
+        target_mode: TargetMode = "integer",
         **kwargs: Any,
     ) -> None:
         super().__init__(

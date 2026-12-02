@@ -10,7 +10,7 @@ be benchmarked head-to-head against ``NeuroSurgeonDiscoverer`` and
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import Any, Literal
 
 import torch
@@ -569,7 +569,7 @@ class AtlasDiscoverer(SubnetworkDiscoverer):
     @staticmethod
     def strip_output_layer(
         model: nn.Module,
-        masks: dict[str, SubnetworkMask],
+        masks: Mapping[str, SubnetworkMask],
     ) -> str | None:
         """Remove the final maskable output head layer from ``masks`` in-place (if depth > 1).
 
@@ -588,9 +588,9 @@ class AtlasDiscoverer(SubnetworkDiscoverer):
     def calibrate_masks_for_retention(
         self,
         model: nn.Module,
-        clusters_by_layer: dict[str, torch.Tensor],
-        raw_masks: dict[str, SubnetworkMask],
-        subtask_dataloaders: dict[str, Iterable[Any]],
+        clusters_by_layer: Mapping[str, torch.Tensor],
+        raw_masks: Mapping[str, SubnetworkMask],
+        subtask_dataloaders: Mapping[str, Iterable[Any]],
         eval_fn: Callable[[nn.Module, Iterable[Any]], float],
         *,
         target_retention_ratio: float,
@@ -613,9 +613,19 @@ class AtlasDiscoverer(SubnetworkDiscoverer):
         """Post-hoc retention calibration: pick the sparsest cluster fraction per subtask
         whose retained accuracy stays ``>= target_retention_ratio * base_acc``.
 
+        ``candidate_fractions`` are evaluated in ascending order regardless of input order.
+        Subtasks whose ``raw_mask.scores`` is ``None`` cannot be re-thresholded; they are
+        copied (with the output layer stripped when ``exclude_output_layer=True``) and
+        omitted from ``chosen_fractions``.
+
         Returns ``(calibrated_masks, chosen_fractions)``.
         """
+        ordered_fractions = sorted(float(f) for f in candidate_fractions)
+        if not ordered_fractions:
+            raise ValueError("candidate_fractions must be non-empty.")
+
         ratio = float(target_retention_ratio)
+        clusters_dict = dict(clusters_by_layer)
         maskable = get_maskable_layer_names(model)
         out_layer = maskable[-1] if (exclude_output_layer and len(maskable) > 1) else None
 
@@ -623,24 +633,35 @@ class AtlasDiscoverer(SubnetworkDiscoverer):
         chosen_fracs: list[float] = []
         for subtask_name, raw_mask in raw_masks.items():
             if raw_mask.scores is None:
-                calibrated_masks[subtask_name] = raw_mask
+                passthrough = SubnetworkMask(
+                    name=raw_mask.name,
+                    masks=dict(raw_mask.masks),
+                    scores=None,
+                    granularity=raw_mask.granularity,
+                    metadata=dict(raw_mask.metadata),
+                )
+                if out_layer is not None:
+                    passthrough.masks.pop(out_layer, None)
+                calibrated_masks[subtask_name] = passthrough
                 continue
+
             loader = subtask_dataloaders[subtask_name]
+            _ensure_reiterable(loader, f"subtask_dataloaders[{subtask_name!r}]")
             base_acc = float(eval_fn(model, loader))
             target_acc = ratio * base_acc
-            chosen_mask = raw_mask
-            chosen_frac = float(self.top_cluster_fraction)
+            chosen_mask: SubnetworkMask | None = None
+            chosen_frac = ordered_fractions[-1]
 
-            for cand_frac in candidate_fractions:
+            for cand_frac in ordered_fractions:
                 cand_mask = self._clusters_to_unit_mask(
-                    clusters_by_layer,
+                    clusters_dict,
                     raw_mask.scores,
                     mask_name=subtask_name,
                     extra_metadata={
                         **raw_mask.metadata,
                         "calibrated_target_retention_ratio": ratio,
                     },
-                    top_cluster_fraction=float(cand_frac),
+                    top_cluster_fraction=cand_frac,
                 )
                 if out_layer is not None:
                     cand_mask.masks.pop(out_layer, None)
@@ -649,10 +670,11 @@ class AtlasDiscoverer(SubnetworkDiscoverer):
                 with MaskApplier(model, cand_mask, mode="retain"):
                     ret_acc = float(eval_fn(model, loader))
                 chosen_mask = cand_mask
-                chosen_frac = float(cand_frac)
+                chosen_frac = cand_frac
                 if ret_acc >= target_acc:
                     break
 
+            assert chosen_mask is not None
             chosen_mask.metadata["calibrated_top_cluster_fraction"] = chosen_frac
             calibrated_masks[subtask_name] = chosen_mask
             chosen_fracs.append(chosen_frac)

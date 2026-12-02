@@ -19,6 +19,12 @@ _T_CRIT_95: dict[int, float] = {
 }
 
 
+def _check_equal_length(xs: Sequence[float], ys: Sequence[float]) -> int:
+    if len(xs) != len(ys):
+        raise ValueError(f"Input sequences must have equal length, got {len(xs)} and {len(ys)}.")
+    return len(xs)
+
+
 def mean_std_ci95(vals: Sequence[float]) -> tuple[float | None, float, float]:
     """Return ``(mean, std, half_width_95ci)`` for a sequence of observations.
 
@@ -38,7 +44,7 @@ def mean_std_ci95(vals: Sequence[float]) -> tuple[float | None, float, float]:
 
 def paired_ttest_p(xs: Sequence[float], ys: Sequence[float]) -> float | None:
     """Two-sided paired t-test p-value (uses ``scipy.stats`` if available, else normal fallback)."""
-    n = min(len(xs), len(ys))
+    n = _check_equal_length(xs, ys)
     if n < 2:
         return None
     diffs = [float(xs[i]) - float(ys[i]) for i in range(n)]
@@ -51,25 +57,31 @@ def paired_ttest_p(xs: Sequence[float], ys: Sequence[float]) -> float | None:
         from scipy import stats as scipy_stats  # type: ignore[import-untyped]
 
         return float(scipy_stats.t.sf(t_stat, df=n - 1) * 2.0)
-    except Exception:
+    except ImportError:
         return float(math.erfc(t_stat / math.sqrt(2.0)))
 
 
 def paired_cohens_d(xs: Sequence[float], ys: Sequence[float]) -> float | None:
-    """Paired Cohen's d effect size: ``mean(x - y) / std(x - y)``."""
-    n = min(len(xs), len(ys))
+    """Paired Cohen's d effect size: ``mean(x - y) / std(x - y)``.
+
+    Returns ``0.0`` when all paired differences are zero, and ``None`` when fewer
+    than 2 pairs are provided or when differences are a nonzero constant (zero
+    variance, where ``mean / std`` is undefined/infinite).
+    """
+    n = _check_equal_length(xs, ys)
     if n < 2:
         return None
     diffs = [float(xs[i]) - float(ys[i]) for i in range(n)]
+    mean_d = statistics.mean(diffs)
     sd = statistics.stdev(diffs)
     if sd <= 1e-12:
-        return 0.0
-    return statistics.mean(diffs) / sd
+        return 0.0 if abs(mean_d) <= 1e-12 else None
+    return mean_d / sd
 
 
 def pearson_r(xs: Sequence[float], ys: Sequence[float]) -> float | None:
     """Pearson correlation coefficient between two equal-length sequences (requires $n \\ge 3$)."""
-    n = min(len(xs), len(ys))
+    n = _check_equal_length(xs, ys)
     if n < 3:
         return None
     x_sub = [float(xs[i]) for i in range(n)]

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
 
 import torch
@@ -21,6 +22,8 @@ from positronixlab.spacemath.reducers import get_reducer
 from positronixlab.tasks import (
     AtlasDiscoverer,
     ModularityBenchmark,
+    SubnetworkMask,
+    pairwise_mask_stability_iou,
 )
 
 
@@ -129,3 +132,33 @@ def test_atlas_decoupled_attribution_and_benchmark(tmp_path: Path):
     loaded_json = json.loads(json_path.read_text(encoding="utf-8"))
     assert loaded_json["dataset_name"] == "csordas:add_mul"
     assert csv_path.read_text(encoding="utf-8").count("\n") >= 7
+
+
+def test_pairwise_mask_stability_iou():
+    m1 = SubnetworkMask(name="s1", masks={"fc1": torch.tensor([1.0, 1.0, 0.0, 0.0])}, granularity="unit")
+    m2 = SubnetworkMask(name="s2", masks={"fc1": torch.tensor([1.0, 1.0, 0.0, 0.0])}, granularity="unit")
+    m3 = SubnetworkMask(name="s3", masks={"fc1": torch.tensor([0.0, 1.0, 1.0, 0.0])}, granularity="unit")
+
+    assert pairwise_mask_stability_iou([{"add": m1}]) is None
+    assert pairwise_mask_stability_iou([{"add": m1}, {"mul": m2}]) is None
+    assert pairwise_mask_stability_iou([{"add": m1}, {"add": m2}]) == 1.0
+    iou = pairwise_mask_stability_iou([{"add": m1}, {"add": m3}])
+    assert iou is not None and math.isclose(iou, 1.0 / 3.0, rel_tol=1e-5)
+
+    # 3 seeds: pairs (m1,m2)=1.0, (m1,m3)=1/3, (m2,m3)=1/3 -> mean = 5/9
+    iou3 = pairwise_mask_stability_iou([{"add": m1}, {"add": m2}, {"add": m3}])
+    assert iou3 is not None and math.isclose(iou3, 5.0 / 9.0, rel_tol=1e-5)
+
+    # Weight-level masks: unit projection merges active rows vs raw weight IoU
+    w1 = SubnetworkMask(
+        name="w1",
+        masks={"fc1": torch.tensor([[1.0, 0.0], [0.0, 0.0]])},
+        granularity="weight",
+    )
+    w2 = SubnetworkMask(
+        name="w2",
+        masks={"fc1": torch.tensor([[0.0, 1.0], [0.0, 0.0]])},
+        granularity="weight",
+    )
+    assert pairwise_mask_stability_iou([{"add": w1}, {"add": w2}], use_unit_mask=True) == 1.0
+    assert pairwise_mask_stability_iou([{"add": w1}, {"add": w2}], use_unit_mask=False) == 0.0

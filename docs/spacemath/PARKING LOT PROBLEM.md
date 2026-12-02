@@ -44,3 +44,6 @@ So going for a or a N=2 (A, B) example, each person can only fall into 4 differe
 | NO  | YES | forming a group, on the side on the center   | pull-push |
 | NO  | NO  | scattered at the edges of the square         | push-push |
 +-----+-----+----------------------------------------------+-----------+
+
+
+In this framing, when a dataset is parsed, the question changes slightly to: do you activate with this datapoint?

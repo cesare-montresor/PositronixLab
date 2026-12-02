@@ -387,3 +387,39 @@ def test_syneval_real_generator_from_rawdata_zip(tmp_path):
     px, py = next(iter(anaphora_provider.train))
     assert px.shape == (4, 2, 4, 16)
     assert py.shape == (4,)
+
+
+def test_csordas_arithmetic_target_mode_forwarding():
+    from positronixlab.baselines.csordas import AddMulDataset, TupleArithmeticDataset
+
+    dp_am = DataProviderLoader.create(
+        "csordas:add_mul",
+        n_digits=1,
+        n_train=32,
+        n_val=16,
+        n_test=16,
+        target_mode="digits",
+        batch_size=16,
+    )
+    assert getattr(dp_am, "target_mode", None) == "digits"
+
+    dp_ta = DataProviderLoader.create(
+        "csordas:tuple_arithmetic",
+        n_digits=1,
+        n_tuples=2,
+        n_train=32,
+        n_val=16,
+        n_test=16,
+        target_mode="digits",
+        batch_size=16,
+    )
+    assert getattr(dp_ta, "target_mode", None) == "digits"
+
+    ds_am = AddMulDataset(n_samples=16, n_digits=1, target_mode="digits")
+    assert ds_am.target_mode == "digits"
+    ds_ta = TupleArithmeticDataset(n_samples=16, n_tuples=2, n_digits=1, target_mode="digits")
+    assert ds_ta.target_mode == "digits"
+
+    # Positional backward compatibility (batch_size / seed before target_mode)
+    ds_am_pos = AddMulDataset(16, 1, None, 42)
+    assert ds_am_pos.target_mode == "integer"

@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import pytest
 import torch
+import torch.nn as nn
 
 from positronixlab.baselines import DataProviderLoader, ModelLoader
-from positronixlab.tasks import AtlasDiscoverer, MaskApplier
+from positronixlab.tasks import AtlasDiscoverer, MaskApplier, SubnetworkMask
 
 
 def test_atlas_discoverer_mlp_and_subtasks_no_hook_leaks():
@@ -164,3 +166,101 @@ def test_atlas_discoverer_differential_attribution_avoids_identical_subtask_mask
     ).attribute_from_unit_energy(clusters, subtask_energies)
     assert con_masks["a"].iou(con_masks["b"]) == 0.0
     assert con_masks["b"].metadata["pairwise_iou"]["a"]["overall"] == 0.0
+
+
+def test_atlas_discoverer_strip_output_layer():
+    single = nn.Sequential(nn.Linear(4, 2))
+    single_masks = {
+        "sub": SubnetworkMask(
+            name="sub",
+            masks={"0": torch.ones(2)},
+            scores={"0": torch.ones(2)},
+            granularity="unit",
+        )
+    }
+    assert AtlasDiscoverer.strip_output_layer(single, single_masks) is None
+    assert "0" in single_masks["sub"].masks
+
+    deep = nn.Sequential(nn.Linear(4, 6), nn.ReLU(), nn.Linear(6, 2))
+    deep_masks = {
+        "sub": SubnetworkMask(
+            name="sub",
+            masks={"0": torch.ones(6), "2": torch.ones(2)},
+            scores={"0": torch.ones(6), "2": torch.ones(2)},
+            granularity="unit",
+        )
+    }
+    removed = AtlasDiscoverer.strip_output_layer(deep, deep_masks)
+    assert removed == "2"
+    assert "2" not in deep_masks["sub"].masks
+    assert deep_masks["sub"].scores is not None and "2" not in deep_masks["sub"].scores
+
+
+def test_atlas_discoverer_calibrate_masks_for_retention():
+    model = nn.Sequential(nn.Linear(4, 6), nn.ReLU(), nn.Linear(6, 2))
+    clusters = {"0": torch.tensor([0, 0, 1, 1, 2, 2]), "2": torch.tensor([0, 1])}
+    raw = SubnetworkMask(
+        name="sub",
+        masks={"0": torch.ones(6), "2": torch.ones(2)},
+        scores={"0": torch.tensor([3.0, 2.5, 1.5, 1.0, 0.2, 0.1]), "2": torch.tensor([1.0, 0.5])},
+        granularity="unit",
+    )
+    no_scores = SubnetworkMask(
+        name="noscores",
+        masks={"0": torch.ones(6), "2": torch.ones(2)},
+        scores=None,
+        granularity="unit",
+    )
+    discoverer = AtlasDiscoverer(top_cluster_fraction=0.5)
+    loaders = {"sub": [(torch.randn(4, 4), torch.zeros(4, dtype=torch.long))]}
+
+    # Pass unsorted fractions; eval returns 1.0 for base, 0.5 for sparsest (0.35), 0.96 for 0.70
+    call_idx = {"n": 0}
+    scores_seq = [1.0, 0.50, 0.96, 1.0]
+
+    def fake_eval(_m: nn.Module, _l: object) -> float:
+        val = scores_seq[call_idx["n"]]
+        call_idx["n"] += 1
+        return val
+
+    calibrated, fracs = discoverer.calibrate_masks_for_retention(
+        model,
+        clusters,
+        {"sub": raw, "noscores": no_scores},
+        loaders,
+        fake_eval,
+        target_retention_ratio=0.95,
+        candidate_fractions=(1.0, 0.35, 0.70),
+        exclude_output_layer=True,
+    )
+    assert fracs == [0.70]
+    assert "2" not in calibrated["sub"].masks
+    assert calibrated["sub"].metadata["calibrated_top_cluster_fraction"] == 0.70
+    # Unscored mask is copied and output-stripped without mutating original
+    assert "2" not in calibrated["noscores"].masks
+    assert "2" in no_scores.masks
+
+    # exclude_output_layer=False keeps output layer
+    calibrated_keep, fracs_keep = discoverer.calibrate_masks_for_retention(
+        model,
+        clusters,
+        {"sub": raw},
+        loaders,
+        lambda _m, _l: 1.0,
+        target_retention_ratio=0.95,
+        candidate_fractions=(0.35, 1.0),
+        exclude_output_layer=False,
+    )
+    assert fracs_keep == [0.35]
+    assert "2" in calibrated_keep["sub"].masks
+
+    with pytest.raises(ValueError, match="non-empty"):
+        discoverer.calibrate_masks_for_retention(
+            model,
+            clusters,
+            {"sub": raw},
+            loaders,
+            lambda _m, _l: 1.0,
+            target_retention_ratio=0.95,
+            candidate_fractions=(),
+        )
