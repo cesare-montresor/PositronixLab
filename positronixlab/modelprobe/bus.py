@@ -164,6 +164,7 @@ class ActivationBus:
         self._delivered: int = 0
         self._dropped: int = 0
         self._errors: int = 0
+        self._last_error: BaseException | None = None
         self._total_drain_ns: int = 0
 
         # Pinned CPU buffer pool keyed by (shape, dtype)
@@ -186,6 +187,12 @@ class ActivationBus:
     @property
     def paused(self) -> bool:
         return self._paused
+
+    @property
+    def last_error(self) -> BaseException | None:
+        """Most recent exception raised by a subscriber callback (if any)."""
+        with self._cond:
+            return self._last_error
 
     def pause(self) -> None:
         self._paused = True
@@ -281,11 +288,17 @@ class ActivationBus:
                 self._cond.wait(timeout=remaining)
             return True
 
-    def flush(self, timeout: float | None = None) -> bool:
-        """Wait until all queued and in-flight frames finish draining."""
+    def flush(self, timeout: float | None = None, *, raise_on_error: bool = False) -> bool:
+        """Wait until all queued and in-flight frames finish draining.
+
+        If ``raise_on_error=True`` and any callback raised an exception, raises
+        ``RuntimeError`` chained from :attr:`last_error`.
+        """
         if not self.async_drain:
             if self._stream is not None:
                 self._stream.synchronize()
+            if raise_on_error:
+                self._check_errors()
             return True
 
         deadline = None if timeout is None else (time.monotonic() + timeout)
@@ -298,7 +311,18 @@ class ActivationBus:
 
         if self._stream is not None:
             self._stream.synchronize()
+        if raise_on_error:
+            self._check_errors()
         return True
+
+    def _check_errors(self) -> None:
+        with self._cond:
+            err = self._last_error
+            count = self._errors
+        if err is not None:
+            raise RuntimeError(
+                f"ActivationBus encountered {count} callback error(s): {err}"
+            ) from err
 
     def stats(self) -> BusStats:
         with self._cond:
@@ -395,7 +419,8 @@ class ActivationBus:
         for cb in (*globals_snap, *port_cbs):
             try:
                 cb(layer_name, tensor, step)
-            except Exception:
+            except Exception as exc:
                 logger.exception("ActivationBus callback failed for layer %s", layer_name)
                 with self._cond:
                     self._errors += 1
+                    self._last_error = exc

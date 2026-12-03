@@ -25,8 +25,8 @@ from positronixlab.modelprobe.taps import (
     FXTap,
     FXTraceError,
     PreForwardCallback,
-    PreReduceMode,
     TapBackend,
+    TapTransformSpec,
     WeightGradCallback,
 )
 from positronixlab.modelprobe.topology import (
@@ -61,13 +61,16 @@ class ModelProbe:
         observable_types: tuple[type[nn.Module], ...] | None = None,
         exclude_patterns: tuple[str, ...] = (),
         learnable_only: bool = True,
+        leaf_only: bool = True,
         backpressure: BackpressurePolicy | None = None,
-        pre_reduce: PreReduceMode = "none",
+        tap_transform: TapTransformSpec = None,
         sample_every: int = 1,
         async_drain: bool = True,
         use_side_stream: bool = True,
         transfer_to_cpu: bool = False,
         fallback_to_async_hook: bool = True,
+        warn_on_fallback: bool = True,
+        clone_on_untraced_hook: bool = True,
         device: torch.device | None = None,
         on_graph_update: Callable[[ProbeGraph], None] | None = None,
     ) -> None:
@@ -77,9 +80,11 @@ class ModelProbe:
         self.model = model
         self.requested_mode: ProbeMode = mode
         self._active_mode: ProbeMode = mode
-        self.pre_reduce: PreReduceMode = pre_reduce
+        self.tap_transform: TapTransformSpec = tap_transform
         self.sample_every = sample_every
         self.fallback_to_async_hook = fallback_to_async_hook
+        self.warn_on_fallback = warn_on_fallback
+        self.clone_on_untraced_hook = clone_on_untraced_hook
 
         if device is not None:
             self.device = device
@@ -97,6 +102,7 @@ class ModelProbe:
                 observable_types=observable_types,
                 exclude_patterns=tuple(exclude_patterns),
                 learnable_only=learnable_only,
+                leaf_only=leaf_only,
             )
         self.layer_filter = layer_filter
         self.topology = ModelTopology(
@@ -214,7 +220,7 @@ class ModelProbe:
         if self.requested_mode == "fx":
             fx_tap = FXTap(
                 self.bus,
-                pre_reduce=self.pre_reduce,
+                tap_transform=self.tap_transform,
                 sample_every=self.sample_every,
                 return_activations=return_activations,
                 compile_graph=compile,
@@ -228,16 +234,20 @@ class ModelProbe:
             except FXTraceError as exc:
                 if not self.fallback_to_async_hook:
                     raise
-                warnings.warn(
-                    f"ModelProbe: FX tracing failed ({exc}); falling back to mode='async_hook'.",
-                    RuntimeWarning,
-                    stacklevel=2,
-                )
+                if self.warn_on_fallback:
+                    warnings.warn(
+                        f"ModelProbe: FX tracing failed ({exc}); falling back to mode='async_hook'.",
+                        RuntimeWarning,
+                        stacklevel=2,
+                    )
 
+        clone_always = self.clone_on_untraced_hook and not self.topology.has_dynamic_trace
         async_tap = AsyncHookTap(
             self.bus,
-            pre_reduce=self.pre_reduce,
+            tap_transform=self.tap_transform,
             sample_every=self.sample_every,
+            clone_always=clone_always,
+            return_activations=return_activations,
         )
         self._backend = async_tap
         self._active_mode = "async_hook"
@@ -251,6 +261,7 @@ class ModelProbe:
         compile_kwargs: dict[str, Any] | None = None,
         return_activations: bool = False,
         flush_on_exit: bool = True,
+        raise_on_error: bool = False,
     ) -> Iterator[nn.Module]:
         """Context manager that attaches the probe, yields the callable model, and cleans up."""
         callable_model = self.wrap(
@@ -261,9 +272,11 @@ class ModelProbe:
         try:
             yield callable_model
         finally:
-            if flush_on_exit:
-                self.flush()
-            self.detach()
+            try:
+                if flush_on_exit:
+                    self.flush(raise_on_error=raise_on_error)
+            finally:
+                self.detach()
 
     def pause(self) -> None:
         self.bus.pause()
@@ -279,9 +292,14 @@ class ModelProbe:
         """Apply external backpressure pacing at a safe batch/step boundary."""
         return self.bus.pace(timeout=timeout)
 
-    def flush(self, timeout: float | None = None) -> bool:
+    def flush(self, timeout: float | None = None, *, raise_on_error: bool = False) -> bool:
         """Block until all queued/in-flight activation frames finish draining."""
-        return self.bus.flush(timeout=timeout)
+        return self.bus.flush(timeout=timeout, raise_on_error=raise_on_error)
+
+    @property
+    def last_error(self) -> BaseException | None:
+        """Most recent exception raised inside an :class:`ActivationBus` callback."""
+        return self.bus.last_error
 
     def stats(self) -> BusStats:
         return self.bus.stats()

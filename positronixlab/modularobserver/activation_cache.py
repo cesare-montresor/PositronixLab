@@ -16,6 +16,12 @@ import torch
 from torch import nn
 
 from positronixlab.baselines.base import get_maskable_layer_names
+from positronixlab.modelprobe import (
+    ModelProbe,
+    ProbeNode,
+    UnboundedPolicy,
+    per_node_transform,
+)
 from positronixlab.spacemath.scoring import activations_to_scores
 from positronixlab.tasks.discoverer import unpack_batch
 
@@ -181,44 +187,57 @@ class ActivationCache:
 
         store_dtype = torch.float16 if self.cache_dtype == "float16" else torch.float32
         chunks: dict[str, list[torch.Tensor]] = {name: [] for name in observed_layers}
-        handles = []
 
-        for layer_name in observed_layers:
-            mod = modules[layer_name]
-            layer_type = observed_layers[layer_name]["layer_type"]
+        @per_node_transform
+        def _reduce_and_cast(node: ProbeNode):
+            mod_ref = node.module_ref
+            return lambda t, m=mod_ref: reduce_activation_2d(t, m).to(dtype=store_dtype)
 
-            def _make_hook(lname: str, ltype: str):
-                def _hook(mod_ref: nn.Module, _inp: Any, output: Any) -> None:
-                    out_t = output[0] if isinstance(output, (tuple, list)) else output
-                    if not isinstance(out_t, torch.Tensor):
-                        return
-                    raw = out_t.detach()
-                    if self.cache_mode == "scores":
-                        tensor = activations_to_scores(
-                            raw,
-                            layer_type=ltype,
-                            score_method=self.scoring,
-                            reducer=self.reducer,
-                            activation_fn=self.activation_fn,
-                            apply_activation=self.apply_activation,
-                            active_q=self.active_q,
-                        )
-                    else:
-                        tensor = reduce_activation_2d(raw, mod_ref)
-                    chunks[lname].append(tensor.to(device="cpu", dtype=store_dtype))
+        is_scores_mode = self.cache_mode == "scores"
 
-                return _hook
-
-            handles.append(mod.register_forward_hook(_make_hook(layer_name, layer_type)))
+        def _on_activation(lname: str, raw: torch.Tensor, _step: int) -> None:
+            if is_scores_mode:
+                scored = activations_to_scores(
+                    raw,
+                    layer_type=observed_layers[lname]["layer_type"],
+                    score_method=self.scoring,
+                    reducer=self.reducer,
+                    activation_fn=self.activation_fn,
+                    apply_activation=self.apply_activation,
+                    active_q=self.active_q,
+                )
+                chunks[lname].append(scored.to(device="cpu", dtype=store_dtype))
+            else:
+                chunks[lname].append(raw.to(device="cpu", dtype=store_dtype))
 
         try:
-            with torch.no_grad():
-                for batch in dataloader:
-                    x, _ = unpack_batch(batch)
-                    model(x.to(dev))
+            with ModelProbe(
+                model,
+                mode="fx",
+                target_layers=list(observed_layers.keys()),
+                tap_transform=None if is_scores_mode else _reduce_and_cast,
+                backpressure=UnboundedPolicy(),
+                async_drain=True,
+                use_side_stream=True,
+                transfer_to_cpu=not is_scores_mode,
+                fallback_to_async_hook=True,
+                warn_on_fallback=False,
+                device=dev,
+            ) as probe:
+                probe.on_activation(_on_activation)
+                with (
+                    probe.observe(flush_on_exit=True, raise_on_error=True) as probed_model,
+                    torch.no_grad(),
+                ):
+                    for batch in dataloader:
+                        x, _ = unpack_batch(batch)
+                        probed_model(x.to(dev))
+                stats = probe.stats()
+                if stats.errors > 0 or stats.dropped > 0:
+                    raise RuntimeError(
+                        f"ActivationCache capture incomplete: errors={stats.errors}, dropped={stats.dropped}"
+                    ) from probe.last_error
         finally:
-            for h in handles:
-                h.remove()
             model.train(was_training)
 
         tensors: dict[str, torch.Tensor] = {

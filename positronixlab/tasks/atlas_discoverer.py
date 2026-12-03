@@ -17,12 +17,11 @@ import torch
 import torch.nn as nn
 
 from positronixlab.baselines.base import get_maskable_layer_names
+from positronixlab.modelprobe import ModelProbe, UnboundedPolicy, make_2d_reducer
 from positronixlab.modularcluster.modularcluster_kmeans import ModularClusterKmeans
+from positronixlab.modularobserver.activation_cache import infer_layer_info
 from positronixlab.modularobserver.activation_cache import (
-    infer_layer_info,
-)
-from positronixlab.modularobserver.activation_cache import (
-    reduce_activation_2d as _reduce_activation_to_2d,
+    reduce_activation_2d as _reduce_activation_to_2d,  # noqa: F401 (re-exported for compat)
 )
 from positronixlab.modularspace.config import LayerSpaceConfig
 from positronixlab.modularspace.layerspace import LayerSpace
@@ -114,6 +113,27 @@ class AtlasDiscoverer(SubnetworkDiscoverer):
         self._last_fit_energy: dict[str, torch.Tensor] = {}
         self._last_fit_loader_id: int | None = None
 
+    def _make_probe(
+        self,
+        model: nn.Module,
+        target_layers: list[str],
+        device: torch.device,
+    ) -> ModelProbe:
+        """Construct a zero-mutation :class:`ModelProbe` for ``fit_atlas`` / energy collection."""
+        mode: Literal["fx", "async_hook"] = "async_hook" if self.forward_fn is not None else "fx"
+        return ModelProbe(
+            model,
+            mode=mode,
+            target_layers=target_layers,
+            tap_transform=make_2d_reducer,
+            backpressure=UnboundedPolicy(),
+            async_drain=False,
+            use_side_stream=False,
+            fallback_to_async_hook=True,
+            warn_on_fallback=False,
+            device=device,
+        )
+
     def _run_forward(self, model: nn.Module, batch: Any, device: torch.device) -> Any:
         if self.forward_fn is not None:
             return self.forward_fn(model, batch, device)
@@ -191,53 +211,40 @@ class AtlasDiscoverer(SubnetworkDiscoverer):
             stats_enabled=False,
         )
 
-        # Register temporary forward hooks with guaranteed cleanup
+        # Capture 2D layer activations via ModelProbe (zero-mutation FX side-tap or async_hook fallback)
         captured: dict[str, torch.Tensor] = {}
-        handles = []
-        for layer_name in valid_layers:
-            mod = modules[layer_name]
-
-            def _make_hook(name: str):
-                def _hook(mod_ref: nn.Module, _inp: Any, output: Any) -> None:
-                    out_t = output[0] if isinstance(output, (tuple, list)) else output
-                    if isinstance(out_t, torch.Tensor):
-                        captured[name] = _reduce_activation_to_2d(out_t.detach(), module=mod_ref)
-
-                return _hook
-
-            handles.append(mod.register_forward_hook(_make_hook(layer_name)))
-
         was_training = model.training
         model.eval()
         n_epochs = max(1, self.atlas_epochs)
         fit_sums: dict[str, torch.Tensor] = {}
         fit_counts: dict[str, int] = {k: 0 for k in valid_layers}
         try:
-            for ep in range(n_epochs):
-                is_last_epoch = ep == n_epochs - 1
-                for batch in dataloader:
-                    captured.clear()
-                    with torch.no_grad():
-                        self._run_forward(model, batch, device)
-                    for layer_name, act in captured.items():
-                        if is_last_epoch:
-                            batch_sum = (
-                                act.clamp_min(0.0).sum(dim=0)
-                                if self.energy_mode == "relu"
-                                else act.abs().sum(dim=0)
-                            )
-                            fit_sums[layer_name] = (
-                                batch_sum
-                                if layer_name not in fit_sums
-                                else (fit_sums[layer_name] + batch_sum)
-                            )
-                            fit_counts[layer_name] += int(act.shape[0])
-                        if act.shape[0] < 2:
-                            continue
-                        layer_space.process_activations(layer_name, act)
+            with self._make_probe(model, valid_layers, device) as probe:
+                probe.on_activation(lambda lname, act, _step: captured.__setitem__(lname, act))
+                with probe.observe(flush_on_exit=True, raise_on_error=True) as probed_model:
+                    for ep in range(n_epochs):
+                        is_last_epoch = ep == n_epochs - 1
+                        for batch in dataloader:
+                            captured.clear()
+                            with torch.no_grad():
+                                self._run_forward(probed_model, batch, device)
+                            for layer_name, act in captured.items():
+                                if is_last_epoch:
+                                    batch_sum = (
+                                        act.clamp_min(0.0).sum(dim=0)
+                                        if self.energy_mode == "relu"
+                                        else act.abs().sum(dim=0)
+                                    )
+                                    fit_sums[layer_name] = (
+                                        batch_sum
+                                        if layer_name not in fit_sums
+                                        else (fit_sums[layer_name] + batch_sum)
+                                    )
+                                    fit_counts[layer_name] += int(act.shape[0])
+                                if act.shape[0] < 2:
+                                    continue
+                                layer_space.process_activations(layer_name, act)
         finally:
-            for h in handles:
-                h.remove()
             model.train(was_training)
 
         self._last_fit_energy = {
@@ -309,46 +316,46 @@ class AtlasDiscoverer(SubnetworkDiscoverer):
         model: nn.Module,
         dataloader: Iterable[Any],
         target_layers: list[str],
+        *,
+        probe: ModelProbe | None = None,
+        probed_model: nn.Module | None = None,
     ) -> dict[str, torch.Tensor]:
         """Compute per-unit mean absolute activation energy across *dataloader*."""
-        modules = dict(model.named_modules())
         device = _model_device(model)
         sums: dict[str, torch.Tensor] = {}
         counts: dict[str, int] = {k: 0 for k in target_layers}
 
-        handles = []
-        for layer_name in target_layers:
-            mod = modules[layer_name]
-
-            def _make_hook(name: str):
-                def _hook(mod_ref: nn.Module, _inp: Any, output: Any) -> None:
-                    out_t = output[0] if isinstance(output, (tuple, list)) else output
-                    if not isinstance(out_t, torch.Tensor):
-                        return
-                    act2d = _reduce_activation_to_2d(out_t.detach(), module=mod_ref)
-                    if self.energy_mode == "relu":
-                        batch_sum = act2d.clamp_min(0.0).sum(dim=0)
-                    else:
-                        batch_sum = act2d.abs().sum(dim=0)
-                    if name not in sums:
-                        sums[name] = batch_sum
-                    else:
-                        sums[name] = sums[name] + batch_sum
-                    counts[name] += int(act2d.shape[0])
-
-                return _hook
-
-            handles.append(mod.register_forward_hook(_make_hook(layer_name)))
+        def _accumulate(name: str, act2d: torch.Tensor, _step: int) -> None:
+            batch_sum = (
+                act2d.clamp_min(0.0).sum(dim=0)
+                if self.energy_mode == "relu"
+                else act2d.abs().sum(dim=0)
+            )
+            if name not in sums:
+                sums[name] = batch_sum
+            else:
+                sums[name] = sums[name] + batch_sum
+            counts[name] += int(act2d.shape[0])
 
         was_training = model.training
         model.eval()
         try:
-            with torch.no_grad():
-                for batch in dataloader:
-                    self._run_forward(model, batch, device)
+            if probe is not None and probed_model is not None:
+                probe.on_activation(_accumulate)
+                with torch.no_grad():
+                    for batch in dataloader:
+                        self._run_forward(probed_model, batch, device)
+                probe.flush(raise_on_error=True)
+            else:
+                with self._make_probe(model, target_layers, device) as local_probe:
+                    local_probe.on_activation(_accumulate)
+                    with (
+                        local_probe.observe(flush_on_exit=True, raise_on_error=True) as local_model,
+                        torch.no_grad(),
+                    ):
+                        for batch in dataloader:
+                            self._run_forward(local_model, batch, device)
         finally:
-            for h in handles:
-                h.remove()
             model.train(was_training)
 
         result = {
@@ -530,15 +537,32 @@ class AtlasDiscoverer(SubnetworkDiscoverer):
     ) -> dict[str, SubnetworkMask]:
         """Attribute pre-computed clusters (e.g. from ``ClusterPlugin``) to subtasks without re-fitting the Atlas."""
         layers = list(clusters_by_layer.keys())
-        ref_energy = (
-            self._collect_mean_unit_energy(model, reference_dataloader, layers)
-            if reference_dataloader is not None
-            else None
-        )
-        energy_by_subtask = {
-            subtask_name: self._collect_mean_unit_energy(model, loader, layers)
-            for subtask_name, loader in subtask_dataloaders.items()
-        }
+        device = _model_device(model)
+        with (
+            self._make_probe(model, layers, device) as shared_probe,
+            shared_probe.observe(flush_on_exit=True, raise_on_error=True) as probed_model,
+        ):
+            ref_energy = (
+                self._collect_mean_unit_energy(
+                    model,
+                    reference_dataloader,
+                    layers,
+                    probe=shared_probe,
+                    probed_model=probed_model,
+                )
+                if reference_dataloader is not None
+                else None
+            )
+            energy_by_subtask = {
+                subtask_name: self._collect_mean_unit_energy(
+                    model,
+                    loader,
+                    layers,
+                    probe=shared_probe,
+                    probed_model=probed_model,
+                )
+                for subtask_name, loader in subtask_dataloaders.items()
+            }
         return self.attribute_from_unit_energy(
             clusters_by_layer,
             energy_by_subtask,
@@ -727,25 +751,53 @@ class AtlasDiscoverer(SubnetworkDiscoverer):
             model, reference_dataloader, target_layers=target_layers
         )
         layers = list(clusters_by_layer.keys())
-        ref_energy: dict[str, torch.Tensor] | None = None
-        if self.attribution_mode == "selectivity":
-            if self._last_fit_loader_id == id(reference_dataloader) and all(
-                k in self._last_fit_energy for k in layers
-            ):
-                ref_energy = {k: self._last_fit_energy[k] for k in layers}
-            else:
-                ref_energy = self._collect_mean_unit_energy(model, reference_dataloader, layers)
-        energy_by_subtask = {
-            subtask_name: (
-                {k: self._last_fit_energy[k] for k in layers}
-                if (
-                    self._last_fit_loader_id == id(loader)
-                    and all(k in self._last_fit_energy for k in layers)
-                )
-                else self._collect_mean_unit_energy(model, loader, layers)
+        device = _model_device(model)
+        need_ref = self.attribution_mode == "selectivity" and not (
+            self._last_fit_loader_id == id(reference_dataloader)
+            and all(k in self._last_fit_energy for k in layers)
+        )
+        subtasks_needing_pass = [
+            name
+            for name, loader in subtask_dataloaders.items()
+            if not (
+                self._last_fit_loader_id == id(loader)
+                and all(k in self._last_fit_energy for k in layers)
             )
-            for subtask_name, loader in subtask_dataloaders.items()
+        ]
+
+        ref_energy: dict[str, torch.Tensor] | None = (
+            {k: self._last_fit_energy[k] for k in layers}
+            if (self.attribution_mode == "selectivity" and not need_ref)
+            else None
+        )
+        energy_by_subtask: dict[str, dict[str, torch.Tensor]] = {
+            name: {k: self._last_fit_energy[k] for k in layers}
+            for name in subtask_dataloaders
+            if name not in subtasks_needing_pass
         }
+
+        if need_ref or subtasks_needing_pass:
+            with (
+                self._make_probe(model, layers, device) as shared_probe,
+                shared_probe.observe(flush_on_exit=True, raise_on_error=True) as probed_model,
+            ):
+                if need_ref:
+                    ref_energy = self._collect_mean_unit_energy(
+                        model,
+                        reference_dataloader,
+                        layers,
+                        probe=shared_probe,
+                        probed_model=probed_model,
+                    )
+                for subtask_name in subtasks_needing_pass:
+                    energy_by_subtask[subtask_name] = self._collect_mean_unit_energy(
+                        model,
+                        subtask_dataloaders[subtask_name],
+                        layers,
+                        probe=shared_probe,
+                        probed_model=probed_model,
+                    )
+
         return self.attribute_from_unit_energy(
             clusters_by_layer,
             energy_by_subtask,

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from collections.abc import Callable
-from typing import Any, Literal
+from typing import Any
 
 import torch
 import torch.fx as fx
@@ -18,11 +18,21 @@ PreForwardCallback = Callable[..., Any]
 ForwardCallback = Callable[..., Any]
 BackwardCallback = Callable[..., Any]
 WeightGradCallback = Callable[[nn.Module, nn.Parameter, torch.Tensor], torch.Tensor | None]
-PreReduceMode = Literal["none", "2d"]
+
+TensorTransform = Callable[[torch.Tensor], torch.Tensor]
+NodeTransformFactory = Callable[[ProbeNode], TensorTransform | None]
+TapTransformSpec = TensorTransform | NodeTransformFactory | dict[str, TensorTransform] | None
 
 
 class FXTraceError(RuntimeError):
     """Raised when a model cannot be symbolically traced by ``torch.fx``."""
+
+
+def _reduce_conv_2d(tensor: torch.Tensor) -> torch.Tensor:
+    """Reduce ``_ConvNd`` output ``(B, C, *spatial)`` to ``(B, C)`` (handles Conv1d/2d/3d)."""
+    if tensor.ndim <= 2:
+        return tensor
+    return tensor.mean(dim=tuple(range(2, tensor.ndim)))
 
 
 def _reduce_tensor_2d(tensor: torch.Tensor) -> torch.Tensor:
@@ -36,6 +46,68 @@ def _reduce_tensor_2d(tensor: torch.Tensor) -> torch.Tensor:
     if tensor.ndim > 4:
         return tensor.mean(dim=tuple(range(2, tensor.ndim)))
     return tensor.reshape(tensor.shape[0], -1)
+
+
+def make_2d_reducer(node: ProbeNode) -> TensorTransform:
+    """Return a module-aware 2D reducer (handles ``Conv1d`` ``(B, C, L)`` vs ``(B, T, D)``)."""
+    if isinstance(node.module_ref, nn.modules.conv._ConvNd):
+        return _reduce_conv_2d
+    return _reduce_tensor_2d
+
+
+def _resolve_tap_transform(
+    node: ProbeNode,
+    tap_transform: TapTransformSpec,
+) -> TensorTransform | None:
+    """Resolve the per-node tap transform callable (if any)."""
+    if tap_transform is None:
+        return None
+    if isinstance(tap_transform, dict):
+        return tap_transform.get(node.name)
+    return _resolve_callable_transform(tap_transform, node)
+
+
+def _resolve_callable_transform(
+    fn: TensorTransform | NodeTransformFactory,
+    node: ProbeNode,
+) -> TensorTransform | None:
+    """Resolve whether ``fn`` is a ``NodeTransformFactory`` or a direct ``TensorTransform``."""
+    if getattr(fn, "_is_node_transform_factory", False):
+        return fn(node)  # type: ignore[arg-type, return-value]
+    annotations = getattr(fn, "__annotations__", None)
+    if isinstance(annotations, dict):
+        first_ann = next(iter(annotations.values()), None)
+        if first_ann is ProbeNode or first_ann == "ProbeNode":
+            return fn(node)  # type: ignore[arg-type, return-value]
+    return fn  # type: ignore[return-value]
+
+
+def per_node_transform(factory: NodeTransformFactory) -> NodeTransformFactory:
+    """Mark a ``(ProbeNode) -> Callable[[Tensor], Tensor] | None`` factory for ``tap_transform``."""
+    factory._is_node_transform_factory = True  # type: ignore[attr-defined]
+    return factory
+
+
+def _fx_node_has_inplace_user(fx_node: fx.Node, root: nn.Module) -> bool:
+    """Statically detect whether any immediate FX consumer mutates ``fx_node`` in-place."""
+    for user in fx_node.users:
+        if user.kwargs.get("inplace") is True:
+            return True
+        if user.op == "call_method" and isinstance(user.target, str):
+            if user.target.endswith("_") and not user.target.endswith("__"):
+                return True
+        elif user.op == "call_function":
+            name = getattr(user.target, "__name__", "")
+            if isinstance(name, str) and name.endswith("_") and not name.endswith("__"):
+                return True
+        elif user.op == "call_module" and isinstance(user.target, str):
+            try:
+                submod = root.get_submodule(user.target)
+                if getattr(submod, "inplace", False) is True:
+                    return True
+            except AttributeError:
+                pass
+    return False
 
 
 def _extract_primary_tensor(output: Any) -> torch.Tensor | None:
@@ -248,6 +320,19 @@ class BlockingHookTap(TapBackend):
 # =====================================================================
 
 
+class _AsyncReturnWrapper(nn.Module):
+    """Lightweight non-mutating wrapper returning ``(main_out, activations_dict)`` for ``AsyncHookTap``."""
+
+    def __init__(self, model: nn.Module, captured: dict[str, torch.Tensor]) -> None:
+        super().__init__()
+        self._wrapped_model = model
+        self._captured = captured
+
+    def forward(self, *args: Any, **kwargs: Any) -> tuple[Any, dict[str, torch.Tensor]]:
+        out = self._wrapped_model(*args, **kwargs)
+        return out, dict(self._captured)
+
+
 class AsyncHookTap(TapBackend):
     """O(1) non-blocking forward hook tap feeding an :class:`ActivationBus` on a side stream."""
 
@@ -255,47 +340,67 @@ class AsyncHookTap(TapBackend):
         self,
         bus: ActivationBus,
         *,
-        pre_reduce: PreReduceMode = "none",
+        tap_transform: TapTransformSpec = None,
         sample_every: int = 1,
         clone_always: bool = False,
+        return_activations: bool = False,
     ) -> None:
         super().__init__()
         if sample_every < 1:
             raise ValueError(f"sample_every must be >= 1, got {sample_every}")
         self.bus = bus
-        self.pre_reduce: PreReduceMode = pre_reduce
+        self.tap_transform: TapTransformSpec = tap_transform
         self.sample_every = sample_every
         self.clone_always = clone_always
+        self.return_activations = return_activations
         self._handles: list[RemovableHandle] = []
         self._step: int = -1
+        self._latest_activations: dict[str, torch.Tensor] = {}
 
     def attach(self, model: nn.Module, nodes: list[ProbeNode]) -> nn.Module:
         self.detach()
         self._step = -1
+        self._latest_activations.clear()
 
         def _step_pre_hook(_m: nn.Module, _inp: tuple[Any, ...]) -> None:
             self._step += 1
+            if self.return_activations:
+                self._latest_activations.clear()
 
         self._handles.append(model.register_forward_pre_hook(_step_pre_hook))
 
         for node in nodes:
             needs_clone = self.clone_always or node.has_inplace_consumer
+            transform = _resolve_tap_transform(node, self.tap_transform)
 
-            def _make_tap(layer_name: str, should_clone: bool):
+            def _make_tap(
+                layer_name: str,
+                should_clone: bool,
+                xform: TensorTransform | None,
+            ):
                 def _tap(_m: nn.Module, _inp: tuple[Any, ...], output: Any) -> None:
-                    if self._paused or self.bus.paused:
-                        return
-                    step = self._step
-                    if self.sample_every > 1 and (step % self.sample_every) != 0:
-                        return
                     out_t = _extract_primary_tensor(output)
                     if out_t is None:
                         return
+                    paused = self._paused or self.bus.paused
+                    step = self._step
+                    sampled = self.sample_every == 1 or (step % self.sample_every) == 0
+                    if (paused or not sampled) and not self.return_activations:
+                        return
+
                     act = out_t.detach()
-                    if self.pre_reduce == "2d":
-                        act = _reduce_tensor_2d(act)
+                    if xform is not None:
+                        act = xform(act)
+                        if should_clone and act.data_ptr() == out_t.data_ptr():
+                            act = act.clone()
                     elif should_clone:
                         act = act.clone()
+
+                    if self.return_activations:
+                        self._latest_activations[layer_name] = act
+
+                    if paused or not sampled:
+                        return
 
                     evt = None
                     stream = self.bus.stream
@@ -310,15 +415,20 @@ class AsyncHookTap(TapBackend):
 
                 return _tap
 
-            self._handles.append(node.module_ref.register_forward_hook(_make_tap(node.name, needs_clone)))
+            self._handles.append(
+                node.module_ref.register_forward_hook(_make_tap(node.name, needs_clone, transform))
+            )
 
         self._attached = True
+        if self.return_activations:
+            return _AsyncReturnWrapper(model, self._latest_activations)
         return model
 
     def detach(self) -> None:
         for h in self._handles:
             h.remove()
         self._handles.clear()
+        self._latest_activations.clear()
         self._attached = False
 
 
@@ -417,7 +527,7 @@ class FXTap(TapBackend):
         self,
         bus: ActivationBus,
         *,
-        pre_reduce: PreReduceMode = "none",
+        tap_transform: TapTransformSpec = None,
         sample_every: int = 1,
         return_activations: bool = False,
         compile_graph: bool = False,
@@ -427,7 +537,7 @@ class FXTap(TapBackend):
         if sample_every < 1:
             raise ValueError(f"sample_every must be >= 1, got {sample_every}")
         self.bus = bus
-        self.pre_reduce: PreReduceMode = pre_reduce
+        self.tap_transform: TapTransformSpec = tap_transform
         self.sample_every = sample_every
         self.return_activations = return_activations
         self.compile_graph = compile_graph
@@ -470,16 +580,18 @@ class FXTap(TapBackend):
             if fx_node.op == "call_module" and isinstance(fx_node.target, str) and fx_node.target in nodes_by_name:
                 matched.append((fx_node.target, fx_node))
 
-        # Fork side-taps directly from matched FX nodes (with optional fused 2D reduction)
+        # Fork side-taps directly from matched FX nodes (with automatic in-place clone & custom transform)
         for name, fx_node in matched:
-            needs_clone = nodes_by_name[name].has_inplace_consumer
+            probe_node = nodes_by_name[name]
+            needs_clone = probe_node.has_inplace_consumer or _fx_node_has_inplace_user(fx_node, traced)
+            transform = _resolve_tap_transform(probe_node, self.tap_transform)
             tap_node = fx_node
             with graph.inserting_after(fx_node):
                 if needs_clone:
                     tap_node = graph.call_method("clone", args=(fx_node,))
-                if self.pre_reduce == "2d":
+                if transform is not None:
                     with graph.inserting_after(tap_node):
-                        tap_node = graph.call_function(_reduce_tensor_2d, args=(tap_node,))
+                        tap_node = graph.call_function(transform, args=(tap_node,))
             tap_names.append(name)
             tap_fx_nodes.append(tap_node)
 

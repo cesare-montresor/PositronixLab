@@ -70,9 +70,9 @@ All backends implement `TapBackend` (`attach(model, nodes) -> nn.Module`, `detac
 
 #### Key Safety Invariants
 1. **Serialization immunity:** Original `model` is never mutated. Always save/load `model.state_dict()` or `model` (after `detach()` in hook modes), never `FXTapWrapper`.
-2. **In-place op protection:** When `ModelTopology.map(sample_input)` flags `node.has_inplace_consumer = True`, both `FXTap` and `AsyncHookTap` automatically clone the tapped tensor before the in-place op mutates its storage.
+2. **In-place op protection:** `FXTap` statically inspects `fx_node.users` for `inplace=True` / trailing-`_` ops (even without `probe.map(sample_input)`), and `AsyncHookTap` uses `node.has_inplace_consumer` from `ModelTopology.map(sample_input)`, cloning tapped tensors before storage is mutated.
 3. **CUDA allocator safety:** Both `FXTapWrapper` and `AsyncHookTap` call `act.record_stream(bus.stream)` so PyTorch's caching allocator never reuses activation memory while the side stream is still reading it.
-4. **Fused 2D pre-reduction (`pre_reduce="2d"`):** In `FXTap`, `_reduce_tensor_2d` is inserted directly on the forked FX tap branch so TorchInductor fuses spatial/token pooling before tensors leave the compiled graph.
+4. **Domain-agnostic `tap_transform` hook:** Callers can plug any custom pure PyTorch transform (`Callable[[Tensor], Tensor]`, `dict[str, Callable]`, or `@per_node_transform` factory) directly onto the forked FX tap branch (fused by `torch.compile`) or into `AsyncHookTap`, keeping `modelprobe` completely decoupled from downstream scoring/caching logic. A module-aware 2D reducer factory (`make_2d_reducer`, handling `Conv1d` `(B, C, L)` vs `(B, T, D)`) is provided out of the box for `tap_transform=make_2d_reducer`.
 
 ### 2.4 `probe.py` — `ModelProbe` Facade
 Composes `ModelTopology`, `TapBackend`, and `ActivationBus` behind one cohesive API:

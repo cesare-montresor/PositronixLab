@@ -238,14 +238,14 @@ class LayerFilter:
         """Return True if ``(module, name)`` should be probed."""
         if not name:
             return False
-        if self.leaf_only and any(True for _ in module.children()):
-            return False
         if self.exclude_patterns and any(pat in name for pat in self.exclude_patterns):
             return False
         if self.predicate is not None:
             return bool(self.predicate(module, name))
         if self.target_layers is not None:
             return name in self.target_layers
+        if self.leaf_only and any(True for _ in module.children()):
+            return False
         if self.learnable_only and not any(True for _ in module.parameters(recurse=False)):
             return False
         if self.observable_types is not None:
@@ -535,6 +535,7 @@ class ModelTopology:
         self.layer_filter = layer_filter or LayerFilter()
         self.on_graph_changed = on_graph_changed
         self.graph = ProbeGraph()
+        self.has_dynamic_trace: bool = False
 
         # Ephemeral per-trace state (cleared on trace exit)
         self._tensor_lineage: dict[int, set[str]] = {}
@@ -560,6 +561,7 @@ class ModelTopology:
         if model is not None and model is not self.model:
             self.model = model
             self.graph.clear()
+            self.has_dynamic_trace = False
 
         changed = False
         valid_names: set[str] = set()
@@ -681,6 +683,8 @@ class _TraceContext:
         topo._tensor_lineage.clear()
         topo._direct_output_owner.clear()
         topo._pass_tensor_refs.clear()
+        if exc_type is None:
+            topo.has_dynamic_trace = True
         topo.graph.compute_topological_depths()
 
         if topo._graph_changed_in_pass and topo.on_graph_changed is not None:

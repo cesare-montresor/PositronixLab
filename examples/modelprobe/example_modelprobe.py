@@ -13,6 +13,7 @@ from positronixlab.modelprobe import (
     ExternalPacingPolicy,
     GraphFormatter,
     ModelProbe,
+    make_2d_reducer,
 )
 
 
@@ -43,7 +44,7 @@ def main() -> None:
     with ModelProbe(
         model,
         mode="fx",
-        pre_reduce="2d",
+        tap_transform=make_2d_reducer,
         backpressure=BoundedPolicy(max_queue=64, overflow="drop_oldest"),
     ) as probe:
         graph = probe.map(sample_input=x)
@@ -67,7 +68,7 @@ def main() -> None:
     with ModelProbe(
         model,
         mode="async_hook",
-        pre_reduce="2d",
+        tap_transform=make_2d_reducer,
         backpressure=ExternalPacingPolicy(high_watermark=16, low_watermark=4),
     ) as probe:
         probe.port("head").on_activation(lambda _n, _t, _s: None)

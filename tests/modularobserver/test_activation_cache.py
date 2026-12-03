@@ -81,3 +81,28 @@ def test_activation_cache_scores_mode_applies_conv_reducer(tmp_path: Path) -> No
     assert t_max["0"].shape == (4, 6)
     # If pre-averaged to 2D before activations_to_scores, conv_l2 and conv_max would be identical.
     assert not torch.allclose(t_l2["0"], t_max["0"])
+
+
+def test_activation_cache_raises_on_callback_error_without_persisting(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Verify ActivationCache.build() never silently persists a partial cache on callback failure."""
+    import pytest
+
+    import positronixlab.modularobserver.activation_cache as ac_mod
+
+    model = nn.Sequential(nn.Linear(4, 4))
+    loader = DataLoader(TensorDataset(torch.randn(8, 4), torch.zeros(8, dtype=torch.long)), batch_size=4)
+
+    def _boom(*_args, **_kwargs):
+        raise ValueError("scoring failure")
+
+    monkeypatch.setattr(ac_mod, "activations_to_scores", _boom)
+    cache_dir = tmp_path / "broken_cache"
+    cache = ActivationCache(cache_dir, cache_mode="scores")
+
+    with pytest.raises(RuntimeError, match="scoring failure"):
+        cache.build(model, loader, device="cpu")
+    assert not (cache_dir / "tensors.pt").exists()
+    assert not (cache_dir / "metadata.pt").exists()
+

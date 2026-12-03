@@ -10,7 +10,7 @@ Use `mode="fx"` for maximum throughput on statically traceable models. `probe.wr
 
 ```python
 import torch
-from positronixlab.modelprobe import BoundedPolicy, ModelProbe
+from positronixlab.modelprobe import BoundedPolicy, ModelProbe, make_2d_reducer
 
 model = MyModel().cuda()
 x = torch.randn(32, 3, 32, 32, device="cuda")
@@ -18,7 +18,7 @@ x = torch.randn(32, 3, 32, 32, device="cuda")
 with ModelProbe(
     model,
     mode="fx",
-    pre_reduce="2d",  # fuses 4D/3D spatial/token mean pooling onto the tap branch
+    tap_transform=make_2d_reducer,  # fuses 4D/3D spatial/token mean pooling onto the tap branch
     backpressure=BoundedPolicy(max_queue=64, overflow="drop_oldest"),
 ) as probe:
     # Optional: trace dataflow DAG & detect in-place ops
@@ -44,6 +44,26 @@ torch.save(model.state_dict(), "model.pt")
 ```
 
 > **Tip:** Pass `return_activations=True` to `probe.wrap(return_activations=True)` if you also want `y, activations_dict = tapped_model(x)` returned directly.
+
+### Customizing Side-Taps with `tap_transform` (Domain-Agnostic)
+
+Instead of coupling `modelprobe` to domain logic (such as scoring or custom reductions), pass any pure tensor transform via `tap_transform` — in `mode="fx"`, it is inserted directly onto the forked FX branch and fused by `torch.compile`:
+
+```python
+from positronixlab.modelprobe import ModelProbe, ProbeNode, per_node_transform
+
+@per_node_transform
+def my_tap_transform(node: ProbeNode):
+    if node.layer_type == "conv":
+        return lambda t: t.mean(dim=tuple(range(2, t.ndim))).to(torch.float16)
+    return lambda t: t.to(torch.float16)
+
+with ModelProbe(model, mode="fx", tap_transform=my_tap_transform) as probe:
+    wrapped = probe.wrap(compile=True)
+    ...
+```
+
+You can also pass a single `Callable[[Tensor], Tensor]` (applied to all tapped layers) or a `dict[str, Callable[[Tensor], Tensor]]` for per-layer overrides.
 
 ---
 

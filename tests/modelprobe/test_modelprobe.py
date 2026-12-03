@@ -21,8 +21,11 @@ from positronixlab.modelprobe import (
     LayerFilter,
     ModelProbe,
     ModelTopology,
+    ProbeNode,
     UnboundedPolicy,
     extract_layer_metrics,
+    make_2d_reducer,
+    per_node_transform,
 )
 
 # =====================================================================
@@ -294,7 +297,7 @@ def test_fx_mode_pre_reduce_2d_and_inplace_protection() -> None:
     assert (ref_conv1 < 0).any(), "Expected negative pre-ReLU activations in conv1"
 
     captured: dict[str, torch.Tensor] = {}
-    with ModelProbe(model, mode="fx", pre_reduce="2d", backpressure=UnboundedPolicy()) as probe:
+    with ModelProbe(model, mode="fx", tap_transform=make_2d_reducer, backpressure=UnboundedPolicy()) as probe:
         probe.map(sample_input=x)
         probe.port("conv1").on_activation(lambda name, t, _step: captured.__setitem__(name, t.clone()))
         probe.port("fc").on_activation(lambda name, t, _step: captured.__setitem__(name, t.clone()))
@@ -467,4 +470,163 @@ def test_blocking_mode_pre_forward_and_pause() -> None:
             probe.resume()
             zeroed_again = m(x)
             assert torch.allclose(zeroed_again, zeroed_out, atol=1e-6)
+
+
+def test_tap_transform_callable_dict_and_per_node_factory() -> None:
+    torch.manual_seed(0)
+    model = ResidualBranchNet()
+    x = torch.randn(3, 8)
+
+    # 1. Uniform callable (cast to float16)
+    captured_f16: dict[str, torch.Tensor] = {}
+    with ModelProbe(
+        model,
+        mode="fx",
+        tap_transform=lambda t: t.to(torch.float16),
+        backpressure=UnboundedPolicy(),
+    ) as probe:
+        probe.on_activation(lambda n, t, _s: captured_f16.__setitem__(n, t))
+        wrapped = probe.wrap()
+        _ = wrapped(x)
+        probe.flush(timeout=2.0)
+    assert all(t.dtype == torch.float16 for t in captured_f16.values())
+
+    # 2. Dict per-layer override (only head is squared; others untouched)
+    captured_dict: dict[str, torch.Tensor] = {}
+    with ModelProbe(
+        model,
+        mode="fx",
+        tap_transform={"head": lambda t: t * t},
+        backpressure=UnboundedPolicy(),
+    ) as probe:
+        probe.on_activation(lambda n, t, _s: captured_dict.__setitem__(n, t))
+        wrapped = probe.wrap()
+        out = wrapped(x)
+        probe.flush(timeout=2.0)
+    assert torch.allclose(captured_dict["head"], out.detach() ** 2, atol=1e-6)
+
+    # 3. @per_node_transform factory
+    @per_node_transform
+    def scale_by_out_units(node: ProbeNode):
+        scale = float(node.out_units or 1)
+        return lambda t, s=scale: t / s
+
+    captured_factory: dict[str, torch.Tensor] = {}
+    with ModelProbe(
+        model,
+        mode="async_hook",
+        tap_transform=scale_by_out_units,
+        backpressure=UnboundedPolicy(),
+    ) as probe:
+        probe.on_activation(lambda n, t, _s: captured_factory.__setitem__(n, t))
+        with probe.observe() as m:
+            out = m(x)
+    assert torch.allclose(captured_factory["head"], out.detach() / 4.0, atol=1e-6)
+
+
+def test_fx_static_inplace_detection_without_map_and_conv1d_reduce() -> None:
+    torch.manual_seed(0)
+    # 1. FXTap protects against in-place ReLU even when probe.map(sample_input) was NOT called
+    conv_model = InplaceConvNet()
+    x = torch.randn(3, 3, 8, 8)
+    with torch.no_grad():
+        ref_conv1 = conv_model.conv1(x)
+    assert (ref_conv1 < 0).any()
+
+    with ModelProbe(conv_model, mode="fx", backpressure=UnboundedPolicy()) as probe:
+        wrapped = probe.wrap(return_activations=True)
+        _, acts = wrapped(x)
+        assert torch.allclose(acts["conv1"], ref_conv1, atol=1e-5)
+
+    # 2. Conv1d (B, C, L) reduces along dim=2 to (B, C), not dim=1
+    class Conv1dNet(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.conv = nn.Conv1d(3, 7, kernel_size=3, padding=1)
+
+        def forward(self, inp: torch.Tensor) -> torch.Tensor:
+            return self.conv(inp)
+
+    c1d = Conv1dNet()
+    x1d = torch.randn(4, 3, 11)
+    with ModelProbe(c1d, mode="fx", tap_transform=make_2d_reducer, backpressure=UnboundedPolicy()) as probe:
+        wrapped = probe.wrap(return_activations=True)
+        out, acts = wrapped(x1d)
+        assert acts["conv"].shape == (4, 7)
+        assert torch.allclose(acts["conv"], out.detach().mean(dim=2), atol=1e-5)
+
+
+def test_bus_raise_on_error_surfaces_original_exception() -> None:
+    model = ResidualBranchNet()
+    x = torch.randn(2, 8)
+
+    def failing_cb(_name: str, _t: torch.Tensor, _s: int) -> None:
+        raise ValueError("callback exploded")
+
+    with ModelProbe(model, mode="fx", backpressure=UnboundedPolicy()) as probe:
+        probe.on_activation(failing_cb)
+        with pytest.raises(RuntimeError, match="callback exploded") as exc_info:
+            with probe.observe(flush_on_exit=True, raise_on_error=True) as m:
+                _ = m(x)
+        assert isinstance(exc_info.value.__cause__, ValueError)
+        assert isinstance(probe.last_error, ValueError)
+
+
+def test_async_fallback_clones_inplace_and_honors_return_activations() -> None:
+    class DynamicInplaceNet(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.fc1 = nn.Linear(8, 8)
+            self.fc2 = nn.Linear(8, 4)
+
+        def forward(self, inp: torch.Tensor) -> torch.Tensor:
+            h = self.fc1(inp)
+            if h.sum().item() > -1e9:
+                h = F.relu(h, inplace=True)
+            return self.fc2(h)
+
+    torch.manual_seed(0)
+    model = DynamicInplaceNet()
+    x = torch.randn(4, 8)
+    with torch.no_grad():
+        ref_fc1 = model.fc1(x)
+    assert (ref_fc1 < 0).any(), "Expected negative pre-ReLU activations in fc1"
+
+    # Without calling probe.map(), FX fails -> falls back to async_hook,
+    # must BOTH clone pre-ReLU fc1 AND return (out, acts) for return_activations=True!
+    with ModelProbe(
+        model,
+        mode="fx",
+        backpressure=UnboundedPolicy(),
+        fallback_to_async_hook=True,
+        warn_on_fallback=False,
+    ) as probe:
+        with probe.observe(return_activations=True) as probed_model:
+            assert probe.active_mode == "async_hook"
+            out, acts = probed_model(x)
+            assert out.shape == (4, 4)
+            assert set(acts.keys()) == {"fc1", "fc2"}
+            assert torch.allclose(acts["fc1"], ref_fc1, atol=1e-5)
+
+
+def test_explicit_target_layers_includes_non_leaf_composite_module() -> None:
+    class BlockNet(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.block = nn.Sequential(nn.Linear(8, 8), nn.ReLU())
+            self.head = nn.Linear(8, 4)
+
+        def forward(self, inp: torch.Tensor) -> torch.Tensor:
+            return self.head(self.block(inp))
+
+    model = BlockNet()
+    x = torch.randn(2, 8)
+    with ModelProbe(model, mode="async_hook", target_layers=["block"]) as probe:
+        assert probe.layer_names() == ["block"]
+        with probe.observe(return_activations=True) as m:
+            out, acts = m(x)
+            assert out.shape == (2, 4)
+            assert "block" in acts and acts["block"].shape == (2, 8)
+
+
 
