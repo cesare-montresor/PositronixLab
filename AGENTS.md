@@ -1,5 +1,5 @@
 ## Keeping this file current
-Last synced: 1f9b108
+Last synced: d758b4d
 
 At the start of every session:
 1. Find commits since the last sync: `git log --oneline <Last synced hash>..HEAD`
@@ -27,7 +27,7 @@ At the end of every session:
 ---
 
 ## Purpose
-`positronixlab` (Python `~=3.12`, PyTorch) is a research framework providing the math, datasets, models, SOTA baselines, and tools to build a vector-space "brain atlas" for mapping, isolating, and understanding emergent functional modularity in neural networks. It projects computation units (CUs/neurons) into a decoupled embedding space via contrastive learning on forward activations, clusters CUs into computational groups (CGs), tracks cluster identities over time, benchmarks against Csordás & Lepori/NeuroSurgeon weight-masking SOTA, and supports Ax 1.3+ multi-objective NAS and live Dash visualization.
+`positronixlab` (Python `>=3.12`, PyTorch) is a research framework providing the math, datasets, models, SOTA baselines, and tools to build a vector-space "brain atlas" for mapping, isolating, and understanding emergent functional modularity in neural networks. It projects computation units (CUs/neurons) into a decoupled embedding space via contrastive learning on forward activations, clusters CUs into computational groups (CGs), tracks cluster identities over time, benchmarks against Csordás & Lepori/NeuroSurgeon weight-masking SOTA, and supports Ax 1.3+ multi-objective NAS and live Dash visualization.
 
 ## Role in the ecosystem
 Split from a single monorepo into 4 sibling repos (plus SOTA reference symlinks under `libs/`):
@@ -55,7 +55,8 @@ Split from a single monorepo into 4 sibling repos (plus SOTA reference symlinks 
   - `stats/` — `Reducer` (`Last`/`Ema`/`Mean`/`Window`/`Displacement`), `Processor` (`Umap`/`Overall`), `DisplacementFilter`, `Stream`, and paired/summary statistics (`hypothesis.py`: `mean_std_ci95`, `paired_ttest_p`, `paired_cohens_d`, `pearson_r`).
   - `modularui/` — Thread-safe Dash/Plotly/Cytoscape view store (`ModularUI`, `UILocks`, `layouts`, `docks`, `components`, `plots`).
   - `utils/` — Misc helpers (`process_start_spawn`, `seed_everything`, `session_path`, `save_data`/`load_data`, `atomic_write_json`, `to_plain_python`) and `ResourceMonitor` (`telemetry.py`).
-- `.github/workflows/ci.yml` — CI running `ruff`, `mypy`, `pyright`, and `pytest`.
+- `.github/workflows/` — Release only, no CI: `publish.yml` (push to `release` branch) calls `release.yml` (GitHub release), then publishes missing releases to PyPI (trusted publishing); `sync-pypi.yml` is a manual-only copy of that sync. Run lint/type/tests locally.
+- `PONNYTAIL_PLAYBOOK.md`, `PROFILING_PLAYBOOK.md` — generic agent playbooks (cleanliness refactoring, performance profiling); findings land in `reports/open/`.
 - `tests/` — Unit tests mirroring `positronixlab/` (`pytest.ini` sets `testpaths = tests`).
 - `docs/` — Per-module `*_SYSTEM.md` / `*_USAGE.md` docs, Ax guides, `components.md`, and media.
 - `examples/` — Standalone runnable CPU examples per module (incl. `examples/tasks/example_atlas_vs_sota.py`).
@@ -74,12 +75,13 @@ Split from a single monorepo into 4 sibling repos (plus SOTA reference symlinks 
 - Full test suite: `CUPY_CACHE_DIR=/tmp/cupy_cache TRITON_CACHE_DIR=/tmp/triton_cache TORCHINDUCTOR_CACHE_DIR=/tmp/torchinductor_cache .venv/bin/pytest -q` (runs all suites under `tests/`; `CUPY_CACHE_DIR` is needed in read-only-home sandboxes when `cuml`/`cupy` is installed; requires access to sibling `../parallelazy` and `libs/NeuroSurgeon` for full pass).
 - Baselines & Atlas tests only: `TRITON_CACHE_DIR=/tmp/triton_cache TORCHINDUCTOR_CACHE_DIR=/tmp/torchinductor_cache .venv/bin/pytest tests/baselines tests/tasks/test_masks_and_discoverers.py tests/tasks/test_atlas_discoverer.py tests/tasks/test_sota_benchmarks.py -v`.
 - Head-to-head Atlas vs SOTA CPU benchmark: `.venv/bin/python examples/tasks/example_atlas_vs_sota.py`.
-- Lint & type checks: `ruff check positronixlab tests`, `.venv/bin/mypy`, `.venv/bin/pyright` (all at 0 errors).
+- Lint & type checks: `ruff check positronixlab tests` (`ruff` is the user-level `~/.local/bin/ruff`, not in `.venv`), `.venv/bin/pyright` (0 errors; mypy was dropped).
 - Archived pre-cleanup snapshot: git tag `archive/pre-cleanup`.
 
 ## Conventions and gotchas
 - Keep `drop_last=True` as the default across `DataProvider`/`DataReader` splits (`drop_last=False` causes partial-batch crashes downstream).
 - Keep typo in `modularspace/custertracker.py` (re-exported in `modularspace/__init__.py`) unless updating all callers.
+- Import layering: low-level modules (`modelprobe`, `modularobserver`, `spacemath`, `stats`) must not import `baselines`/`tasks` at module level — `baselines` → `tasks` → `atlas_discoverer` → `activation_cache` forms a cycle; defer such imports into the function (see `ActivationCache.build`).
 - `stats/common.py:_as_tensor()` may return a view over recycled IPC/cudagraph buffers; callers retaining values must `.clone()`.
 - All 92 original `xfail` bugs are resolved (0 `xfail`s in `tests/`); remaining non-`xfail` items are tracked under `reports/open/`.
 
