@@ -92,6 +92,9 @@ def load_cvr_png_strip(
     return quartet
 
 
+_SPLIT_SEED_STRIDE = 1_000_000
+
+
 class CVROddOneOutDataset(Dataset):
     """4-way Odd-One-Out visual dataset yielding ``(images[4, 3, H, W], target_idx)``.
 
@@ -243,6 +246,15 @@ class CVROddOneOutDataProvider(
             pin_memory=self.pin_memory,
         )
 
+        n_max = max(n_train, n_val, n_test)
+        if n_max > _SPLIT_SEED_STRIDE:
+            raise ValueError(f"CVR split size {n_max} exceeds the per-split seed block {_SPLIT_SEED_STRIDE}")
+
+        def _split_seed(offset: int, split_idx: int) -> int:
+            # Items are seeded ``base + idx``; disjoint blocks keep train/val/test (and subtasks)
+            # from regenerating each other's items, mirroring the original separate seed streams.
+            return seed + (offset * 3 + split_idx) * _SPLIT_SEED_STRIDE
+
         for offset, (sub_key, (_idx, fn_name)) in enumerate(spec.items()):
             tr_path = (data_root / fn_name / "train.pt") if data_root is not None else None
             va_path = (data_root / fn_name / "val.pt") if data_root is not None else None
@@ -256,7 +268,7 @@ class CVROddOneOutDataProvider(
                     fn_name,
                     n_train,
                     image_size,
-                    seed + offset * 1000,
+                    _split_seed(offset, 0),
                     use_real_generator,
                     tr_path,
                     png_dir=tr_png,
@@ -266,7 +278,7 @@ class CVROddOneOutDataProvider(
                     fn_name,
                     n_val,
                     image_size,
-                    seed + offset * 1000 + 500,
+                    _split_seed(offset, 1),
                     use_real_generator,
                     va_path,
                     png_dir=va_png,
@@ -276,7 +288,7 @@ class CVROddOneOutDataProvider(
                     fn_name,
                     n_test,
                     image_size,
-                    seed + offset * 1000 + 800,
+                    _split_seed(offset, 2),
                     use_real_generator,
                     te_path,
                     png_dir=te_png,

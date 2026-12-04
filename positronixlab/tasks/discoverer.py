@@ -37,6 +37,10 @@ class SubnetworkDiscoverer(ABC):
     ) -> SubnetworkMask:
         """Discover a subnetwork mask on *model* using *dataloader*."""
 
+    def evaluation_model(self, model: nn.Module) -> nn.Module:
+        """Model the discovered masks should be evaluated on (default: *model* itself)."""
+        return model
+
 
 class RandomMaskDiscoverer(SubnetworkDiscoverer):
     """Control baseline producing a random subnetwork mask of target density."""
@@ -90,7 +94,12 @@ class RandomMaskDiscoverer(SubnetworkDiscoverer):
 
 
 class UntrainedModelBaseline(SubnetworkDiscoverer):
-    """Lepori et al. ``Random_Configs`` control: runs ``inner_discoverer`` on a re-initialized copy."""
+    """Lepori et al. ``Random_Configs`` control: runs ``inner_discoverer`` on a re-initialized copy.
+
+    As in the original, masks must be *evaluated* on the same random-init model they were
+    trained on: :meth:`evaluation_model` returns that (deterministic, ``seed``-based) copy, and
+    the benchmarks use it. Re-initialization calls each module's ``reset_parameters()``.
+    """
 
     name = "untrained_baseline"
 
@@ -120,6 +129,9 @@ class UntrainedModelBaseline(SubnetworkDiscoverer):
                 if callable(reset_fn):
                     reset_fn()
         return reinit_model
+
+    def evaluation_model(self, model: nn.Module) -> nn.Module:
+        return self._reinit_copy(model)
 
     def discover(
         self,

@@ -16,6 +16,7 @@ from positronixlab.baselines.neurosurgeon.discoverer import NeuroSurgeonDiscover
 from positronixlab.tasks import (
     AtlasDiscoverer,
     CompositionalAblationBenchmark,
+    ModularityBenchmark,
     RandomMaskDiscoverer,
     SubnetworkMask,
     UntrainedModelBaseline,
@@ -133,12 +134,12 @@ def test_compositional_ablation_benchmark_six_splits():
 
         def __init__(self) -> None:
             self._splits = {
-                "base": SimpleNamespace(val=_tiny_loader(0)),
-                "subtask_A": SimpleNamespace(val=_tiny_loader(1)),
-                "subtask_B": SimpleNamespace(val=_tiny_loader(2)),
-                "both_ooo": SimpleNamespace(val=_tiny_loader(3)),
-                "ablate_A": SimpleNamespace(val=_tiny_loader(4)),
-                "ablate_B": SimpleNamespace(val=_tiny_loader(5)),
+                "base": SimpleNamespace(train=_tiny_loader(0), test=_tiny_loader(10)),
+                "subtask_A": SimpleNamespace(train=_tiny_loader(1), test=_tiny_loader(11)),
+                "subtask_B": SimpleNamespace(train=_tiny_loader(2), test=_tiny_loader(12)),
+                "both_ooo": SimpleNamespace(train=_tiny_loader(3), test=_tiny_loader(13)),
+                "ablate_A": SimpleNamespace(train=_tiny_loader(4), test=_tiny_loader(14)),
+                "ablate_B": SimpleNamespace(train=_tiny_loader(5), test=_tiny_loader(15)),
             }
 
         def list_subtasks(self):
@@ -166,8 +167,13 @@ def test_compositional_ablation_benchmark_six_splits():
     assert report.dataset_name == "synthetic_6split"
     # 3 discoverers * 6 algebra masks * 6 splits = 108 evaluation rows
     assert len(report.results) == 3 * 6 * 6
+    assert report.metadata["discover_split"] == "train"
+    assert report.metadata["eval_split"] == "test"
     summary = report.metadata["compositional_summary"]
     assert set(summary.keys()) == {"atlas", "random", "untrained"}
+    # Lepori Random_Configs: untrained-control masks are scored on the untrained model
+    assert summary["untrained"]["evaluated_on_untrained_model"] is True
+    assert summary["atlas"]["evaluated_on_untrained_model"] is False
     for m_info in summary.values():
         assert "selectivity_A_vs_B" in m_info
         assert "mean_double_dissociation" in m_info
@@ -198,3 +204,49 @@ def test_neurosurgeon_multi_arg_forward_and_methods():
         disc = NeuroSurgeonDiscoverer(mask_method=method, epochs=1, lr=1e-2)
         m = disc.discover(mlp, loader)
         assert m.l0() >= 0 and m.max_l0() > 0
+
+
+def test_compositional_benchmark_on_real_cvr_provider():
+    """Real providers expose ``*_loader()`` methods, not ``.val`` attributes (regression)."""
+    from positronixlab.dataprovider.cvr_oddoneout_dataprovider import CVROddOneOutDataProvider
+
+    class _OOOScorer(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.fc = nn.Linear(3 * 8 * 8, 1)
+
+        def forward(self, x: torch.Tensor) -> torch.Tensor:  # (B, 4, 3, 8, 8) -> (B, 4)
+            return self.fc(x.flatten(start_dim=2)).squeeze(-1)
+
+    dp = CVROddOneOutDataProvider(n_train=16, n_val=8, n_test=8, image_size=8, batch_size=8, num_workers=0)
+    bench = CompositionalAblationBenchmark(modes=("retain", "zero_ablate"))
+    report = bench.run(_OOOScorer(), dp, {"random": RandomMaskDiscoverer(density=0.5, seed=0)})
+    summary = report.metadata["compositional_summary"]["random"]
+    assert summary["chance_level"] == pytest.approx(0.25)
+    assert len(report.results) == 6 * len(dp.list_subtasks())
+
+
+def test_complement_sampled_over_half_coverage_is_recorded_not_raised():
+    model = _tiny_mlp()
+    full = SubnetworkMask(
+        name="full",
+        granularity="unit",
+        masks={"0": torch.ones(12, dtype=torch.bool)},
+    )
+    bench = ModularityBenchmark(modes=("retain", "complement_sampled"))
+    res = bench.evaluate_mask(model, full, _tiny_loader(0), method="m", subtask="s")
+    assert res.complement_sampled_accuracy is None
+    assert "complement_sampled" in res.metadata["mode_errors"]
+    assert res.retain_accuracy is not None
+
+
+def test_csordas_max_steps_cycles_loader():
+    from positronixlab.baselines.csordas.discoverer import CsordasGumbelDiscoverer
+
+    loader = _tiny_loader(0)  # 3 batches per epoch
+    disc = CsordasGumbelDiscoverer(max_steps=7, epochs=1, seed=0)
+    disc.discover(_tiny_mlp(), loader)
+    assert disc.last_stats["steps_run"] == 7
+    assert disc.last_stats["epochs_run"] == 3
+    with pytest.raises(ValueError):
+        CsordasGumbelDiscoverer(max_steps=0)

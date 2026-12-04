@@ -57,6 +57,48 @@ def _broadcast_unit_mask_to_weight(
     return m.reshape(view_shape).expand_as(weight).clone()
 
 
+NATIVE_SHAPES_KEY = "native_mask_shapes"
+"""``SubnetworkMask.metadata`` key holding ``{layer: native_shape}`` for weight masks.
+
+A weight-granularity mask is always stored at the full ``weight.shape``. When the method
+that produced it learned a *broadcast* mask (e.g. NeuroSurgeon conv ``mask_unit="neuron"``
+masks of shape ``(out, 1, kh, kw)`` shared across input channels), the native shape is
+recorded here so :class:`MaskApplier`'s ``randomly_sampled`` / ``complement_sampled``
+controls sample over the method's own mask elements instead of scattered weights.
+"""
+
+
+def _reduce_to_native(m: torch.Tensor, native_shape: tuple[int, ...]) -> torch.Tensor | None:
+    """Return ``m`` reduced to broadcastable ``native_shape``, or ``None`` if it is not constant
+    along the broadcast dimensions (or the shapes are incompatible)."""
+    if len(native_shape) != m.ndim:
+        return None
+    index: list[slice] = []
+    for n_dim, w_dim in zip(native_shape, m.shape, strict=True):
+        if n_dim == w_dim:
+            index.append(slice(None))
+        elif n_dim == 1:
+            index.append(slice(0, 1))
+        else:
+            return None
+    reduced = m[tuple(index)]
+    if not torch.equal(reduced.expand_as(m), m):
+        return None
+    return reduced
+
+
+def _merge_native_shapes(
+    a: SubnetworkMask, b: SubnetworkMask, keys: Iterable[str]
+) -> dict[str, Any]:
+    """Keep native mask shapes on which both operands agree (set-algebra metadata)."""
+    na = a.metadata.get(NATIVE_SHAPES_KEY) or {}
+    nb = b.metadata.get(NATIVE_SHAPES_KEY) or {}
+    merged = {
+        k: tuple(na[k]) for k in keys if k in na and k in nb and tuple(na[k]) == tuple(nb[k])
+    }
+    return {NATIVE_SHAPES_KEY: merged} if merged else {}
+
+
 @dataclass(frozen=True)
 class SubnetworkMask:
     """Canonical representation of a discovered functional subnetwork."""
@@ -155,17 +197,32 @@ class SubnetworkMask:
     def __and__(self, other: SubnetworkMask) -> SubnetworkMask:
         common = self._check_compatible(other)
         out = {k: self.masks[k] & other.masks[k].to(self.masks[k].device) for k in sorted(common)}
-        return SubnetworkMask(name=f"({self.name}&{other.name})", granularity=self.granularity, masks=out)
+        return SubnetworkMask(
+            name=f"({self.name}&{other.name})",
+            granularity=self.granularity,
+            masks=out,
+            metadata=_merge_native_shapes(self, other, common),
+        )
 
     def __or__(self, other: SubnetworkMask) -> SubnetworkMask:
         common = self._check_compatible(other)
         out = {k: self.masks[k] | other.masks[k].to(self.masks[k].device) for k in sorted(common)}
-        return SubnetworkMask(name=f"({self.name}|{other.name})", granularity=self.granularity, masks=out)
+        return SubnetworkMask(
+            name=f"({self.name}|{other.name})",
+            granularity=self.granularity,
+            masks=out,
+            metadata=_merge_native_shapes(self, other, common),
+        )
 
     def __sub__(self, other: SubnetworkMask) -> SubnetworkMask:
         common = self._check_compatible(other)
         out = {k: self.masks[k] & ~other.masks[k].to(self.masks[k].device) for k in sorted(common)}
-        return SubnetworkMask(name=f"({self.name}-{other.name})", granularity=self.granularity, masks=out)
+        return SubnetworkMask(
+            name=f"({self.name}-{other.name})",
+            granularity=self.granularity,
+            masks=out,
+            metadata=_merge_native_shapes(self, other, common),
+        )
 
     def invert(self) -> SubnetworkMask:
         out = {k: ~v for k, v in self.masks.items()}
@@ -329,9 +386,24 @@ class MaskApplier:
     - ``"retain"``: keep only weights inside ``mask`` (zero everything outside).
     - ``"zero_ablate"``: zero weights inside ``mask``, keep complement.
     - ``"random_ablate"``: replace weights inside ``mask`` with Kaiming-uniform random values.
-    - ``"randomly_sampled"``: zero a random subset of weights with the same cardinality as ``mask``.
-    - ``"complement_sampled"``: zero a random subset of weights of the same cardinality drawn
-      strictly from ``~mask``.
+    - ``"randomly_sampled"``: zero a random subset of mask elements with the same cardinality as
+      ``mask``, drawn from all elements of the layer.
+    - ``"complement_sampled"``: zero a random subset of mask elements of the same cardinality drawn
+      strictly from ``~mask`` (raises ``ValueError`` if ``mask`` covers more than half the layer).
+
+    Random controls sample at the mask's *native* granularity, matching NeuroSurgeon's
+    ``_sample_mask_randomly`` / ``_sample_mask_from_complement``:
+
+    - ``granularity="unit"``: whole output units are sampled (per layer, as many units as the mask
+      has active units) and then expanded to every weight of the unit. With ``bias_mode="mask"``
+      the biases of exactly the sampled units are zeroed too.
+    - ``granularity="weight"`` with ``metadata["native_mask_shapes"][layer]`` (broadcast masks such
+      as NeuroSurgeon conv neuron masks ``(out, 1, kh, kw)``): sampling runs over the native mask
+      elements, which are then broadcast to ``weight.shape``. Falls back to weight-level sampling
+      if the stored mask is not constant along the broadcast dims.
+    - ``granularity="weight"`` otherwise: individual weights are sampled.
+
+    Sampling is deterministic per layer given ``seed``.
 
     Supports ``bias_mode``:
     - ``"keep"`` (default): mask weights only (matches published weight-only SOTA baselines).
@@ -409,8 +481,7 @@ class MaskApplier:
                     ) & 0x7FFFFFFF
                     gen.manual_seed(layer_seed)
 
-                rand_ablate: torch.Tensor | None = None
-                comp_ablate: torch.Tensor | None = None
+                sampled_units: torch.Tensor | None = None
 
                 if self.mode == "retain":
                     weight.data.masked_fill_(~m, 0)
@@ -423,22 +494,24 @@ class MaskApplier:
                     else:
                         rand_w.normal_(0.0, 0.02, generator=gen)
                     weight.data.copy_(torch.where(m, rand_w, weight.data))
-                elif self.mode == "randomly_sampled":
-                    n_active = int(m.sum().item())
-                    rand_ablate = _sample_random_binary_mask(
-                        tuple(weight.shape), n_active, weight.device, generator=gen
-                    )
-                    weight.data.masked_fill_(rand_ablate, 0)
-                elif self.mode == "complement_sampled":
-                    n_active = int(m.sum().item())
-                    comp_ablate = _sample_random_binary_mask(
-                        tuple(weight.shape),
+                elif self.mode in ("randomly_sampled", "complement_sampled"):
+                    native, is_unit = self._native_sampling_space(layer_name, m, weight, mod)
+                    n_active = int(native.sum().item())
+                    sampled = _sample_random_binary_mask(
+                        tuple(native.shape),
                         n_active,
                         weight.device,
                         generator=gen,
-                        eligible_mask=~m,
+                        eligible_mask=~native if self.mode == "complement_sampled" else None,
                     )
-                    weight.data.masked_fill_(comp_ablate, 0)
+                    if sampled.shape == weight.shape:
+                        ablate = sampled
+                    elif is_unit:
+                        ablate = _broadcast_unit_mask_to_weight(sampled, weight, mod)
+                        sampled_units = sampled
+                    else:
+                        ablate = sampled.expand_as(weight)
+                    weight.data.masked_fill_(ablate, 0)
 
                 if self.bias_mode == "mask":
                     bias = getattr(mod, "bias", None)
@@ -458,7 +531,11 @@ class MaskApplier:
                             else:
                                 u_m = None
 
-                            if u_m is not None:
+                            if sampled_units is not None and sampled_units.shape == bias.shape:
+                                # Unit-granularity random control: drop the biases of exactly
+                                # the sampled units so whole units are removed.
+                                bias.data.masked_fill_(sampled_units, 0)
+                            elif u_m is not None:
                                 if self.mode == "retain":
                                     bias.data.masked_fill_(~u_m, 0)
                                 elif self.mode == "zero_ablate":
@@ -484,6 +561,31 @@ class MaskApplier:
                                         eligible_mask=~u_m,
                                     )
                                     bias.data.masked_fill_(b_ablate, 0)
+
+    def _native_sampling_space(
+        self,
+        layer_name: str,
+        m: torch.Tensor,
+        weight: torch.Tensor,
+        mod: nn.Module,
+    ) -> tuple[torch.Tensor, bool]:
+        """Return ``(native_mask, is_unit)``: the elements random controls sample over.
+
+        ``native_mask`` is the unit vector for unit masks, the broadcast native mask for
+        weight masks with a recorded native shape, and ``m`` itself otherwise.
+        """
+        if self.mask.granularity == "unit":
+            unit_m = self.mask.masks.get(layer_name)
+            if unit_m is not None and unit_m.ndim == 1 and unit_m.shape != weight.shape:
+                return unit_m.to(weight.device).bool(), True
+            return m, False
+        native_shapes = self.mask.metadata.get(NATIVE_SHAPES_KEY) or {}
+        native_shape = native_shapes.get(layer_name)
+        if native_shape is not None and tuple(native_shape) != tuple(weight.shape):
+            reduced = _reduce_to_native(m, tuple(int(d) for d in native_shape))
+            if reduced is not None:
+                return reduced, False
+        return m, False
 
     def _restore(self) -> None:
         modules = dict(self.model.named_modules())

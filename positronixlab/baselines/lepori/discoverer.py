@@ -21,7 +21,9 @@ class _ContSparseMaskParametrization(nn.Module):
     """Lepori (2023) / Savarese (2020) Continuous Sparsification parametrization.
 
     Supports both ``mask_unit="weight"`` (shape == weight.shape) and
-    ``mask_unit="neuron"`` (shape == (out_units, 1, ...)).
+    ``mask_unit="neuron"`` (one score per output unit along ``out_axis``, 1 elsewhere;
+    ``out_axis=1`` for HF ``Conv1D`` whose weight is ``(nx, nf)``). Hard masks keep
+    ``scores > 0`` (Lepori Eq. 3 / NeuroSurgeon).
     """
 
     def __init__(
@@ -30,11 +32,14 @@ class _ContSparseMaskParametrization(nn.Module):
         mask_unit: str,
         init_value: float,
         device: torch.device | None = None,
+        out_axis: int = 0,
     ) -> None:
         super().__init__()
         self.mask_unit = mask_unit
         if mask_unit == "neuron":
-            param_shape = (weight_shape[0],) + (1,) * (len(weight_shape) - 1)
+            param_shape = tuple(
+                d if i == out_axis else 1 for i, d in enumerate(weight_shape)
+            )
         else:
             param_shape = weight_shape
         self.scores = nn.Parameter(
@@ -46,7 +51,7 @@ class _ContSparseMaskParametrization(nn.Module):
         return torch.sigmoid(self.temperature * self.scores)
 
     def binary_mask(self) -> torch.Tensor:
-        return self.scores >= 0.0
+        return self.scores > 0.0
 
     def forward(self, weight: torch.Tensor) -> torch.Tensor:
         if self.training:
@@ -124,6 +129,7 @@ class ContinuousSparsificationDiscoverer(SubnetworkDiscoverer):
                 mask_unit=self.mask_unit,
                 init_value=self.init_value,
                 device=weight.device,
+                out_axis=1 if type(mod).__name__ == "Conv1D" else 0,
             )
             parametrize.register_parametrization(mod, "weight", pm)
             pm.train(True)

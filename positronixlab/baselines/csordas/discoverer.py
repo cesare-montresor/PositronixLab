@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import itertools
 import time
 import zlib
 from collections.abc import Callable, Iterable
@@ -120,6 +121,10 @@ class CsordasGumbelDiscoverer(SubnetworkDiscoverer):
     Uses ``torch.nn.utils.parametrize`` on a deep copy of *model* (zero mutation
     of caller's model, zero ``_parameters`` hacking), Gumbel-Sigmoid STE, and
     Csordas's exact linear logit sparsity penalty ``(mask_loss_weight / B) * sum(logits)``.
+
+    Budget: by default ``epochs`` passes over ``dataloader``. Set ``max_steps`` to train
+    for a fixed number of optimizer steps instead, cycling the loader like the original's
+    infinite sampler (the paper uses 20k steps at batch 128; ``epochs`` is then ignored).
     """
 
     name = "csordas_gumbel"
@@ -141,7 +146,10 @@ class CsordasGumbelDiscoverer(SubnetworkDiscoverer):
         use_compile: bool = False,
         early_stop_patience: int = 0,
         early_stop_tol: float = 1e-3,
+        max_steps: int | None = None,
     ) -> None:
+        if max_steps is not None and max_steps < 1:
+            raise ValueError(f"max_steps must be >= 1, got {max_steps}")
         if n_mask_samples < 1:
             raise ValueError(f"n_mask_samples must be >= 1, got {n_mask_samples}")
         self.mask_loss_weight = mask_loss_weight
@@ -158,6 +166,7 @@ class CsordasGumbelDiscoverer(SubnetworkDiscoverer):
         self.use_compile = use_compile
         self.early_stop_patience = early_stop_patience
         self.early_stop_tol = early_stop_tol
+        self.max_steps = max_steps
         self.last_stats: dict[str, Any] = {}
 
     def discover(
@@ -228,15 +237,23 @@ class CsordasGumbelDiscoverer(SubnetworkDiscoverer):
         prev_loss: float | None = None
         stable_epochs = 0
         epochs_run = 0
+        steps_run = 0
         last_task_loss = 0.0
+        n_epochs: Iterable[int] = (
+            itertools.count() if self.max_steps is not None else range(max(0, self.epochs))
+        )
 
         monitor = ResourceMonitor(device=device)
         with monitor:
-            for epoch in range(max(0, self.epochs)):
+            for epoch in n_epochs:
+                if self.max_steps is not None and steps_run >= self.max_steps:
+                    break
                 epochs_run = epoch + 1
                 ep_loss = 0.0
                 n_batches = 0
                 for batch in dataloader:
+                    if self.max_steps is not None and steps_run >= self.max_steps:
+                        break
                     x, y = unpack_batch(batch)
                     if x.device != device:
                         x = x.to(device, non_blocking=True)
@@ -303,6 +320,9 @@ class CsordasGumbelDiscoverer(SubnetworkDiscoverer):
                             optimizer.step()
                         ep_loss += float(task_loss_acc.detach().item())
                     n_batches += 1
+                    steps_run += 1
+                if n_batches == 0:
+                    break  # empty loader: avoid spinning forever under max_steps
 
                 last_task_loss = ep_loss / max(1, n_batches)
 
@@ -327,6 +347,7 @@ class CsordasGumbelDiscoverer(SubnetworkDiscoverer):
         snap = monitor.snapshot
         self.last_stats = {
             "epochs_run": epochs_run,
+            "steps_run": steps_run,
             "final_task_loss": last_task_loss,
             "duration_sec": time.monotonic() - t0,
             "discovery_duration_sec": snap.wall_time_sec,

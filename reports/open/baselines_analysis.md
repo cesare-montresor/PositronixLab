@@ -38,9 +38,7 @@
    - **Details:** Raw top-level imports raise bare `ModuleNotFoundError` instead of recommending `pip install "positronixlab[baselines]"`. (`transformers` hints in `lepori/models.py` are now resolved.)
 
 ### Low Severity & Vendored Hygiene
-4. **`CsordasGumbelDiscoverer` lacks reproducibility seed, `GradNormTracker`, and `n_mask_samples`** (`csordas/discoverer.py:17-31, 68-82`): `_gumbel_sigmoid_ste` draws from the global RNG with no configurable `seed`/`torch.Generator`.
-5. **`MASKABLE_LAYER_TYPES` omits `nn.Conv3d`** (`base.py:20`), whereas `AtlasDiscoverer` explicitly supports `Conv1d/2d/3d`. Also `base.py:180` has a mid-file import of `CompositionalDataProvider`.
-6. **Vendored `_cvr_gen/` hygiene:** `_cvr_gen/__init__.py:47-48` mutates global NumPy RNG via `np.random.seed(seed)`; `_cvr_gen/subnetwork_tasks.py:4` uses `from ...utils import *` (star import) and contains 13 `print()` statements; `shape.py` and `utils.py` have 6 unused local variables (`F841`).
+4. **Vendored `_cvr_gen/` hygiene:** `_cvr_gen/__init__.py:47-48` mutates global NumPy RNG via `np.random.seed(seed)`; `_cvr_gen/subnetwork_tasks.py:4` uses `from ...utils import *` (star import) and contains 13 `print()` statements; `shape.py` and `utils.py` have 6 unused local variables (`F841`).
 
 ---
 

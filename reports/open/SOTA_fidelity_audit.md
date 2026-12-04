@@ -4,6 +4,8 @@
 >
 > **Verdict:** the core mask mechanics are faithful for all three methods. The **protocol around them is not**: as currently run (CLI, examples, AtlasCompose head-to-head) the baselines are under-trained, fit on the evaluation split, and several controls measure something different from the papers. Head-to-head numbers produced so far should not be reported as a fair comparison.
 
+> **Fixed (2026-12-05):** P1, P2, P3 (CLI budgets + `CsordasGumbelDiscoverer(max_steps=)`), P4/N1, P5, L1, L2, L5, N3, N4, N5, and the native-backend threshold/axis parts of L9/N6 — with regression tests (`tests/baselines/test_neurosurgeon_fidelity.py`, `tests/tasks/test_sota_benchmarks_parity.py`, `tests/dataprovider/test_dataprovider_core.py::test_cvr_split_seed_blocks_are_disjoint`, CLI smoke test). Stale docs in §4 fixed. **Still open:** fix-order steps 3–4 (C1–C10, L3, L4, L6–L8, L10, N2 hparam sweep, N6–N7, P6) — these need research decisions.
+
 Severity: **R** = changes results, **m** = minor, **c** = cosmetic. Items marked ✔ were re-verified by hand or by running code.
 
 ---

@@ -179,21 +179,19 @@ class NeuroSurgeonWrappedModel(nn.Module):
             prefixed = name_list
         self.circuit_model.use_masks(value, name_list=prefixed)
 
-    def extract_mask_tensors(
+    def _extract_layer_masks(
         self,
-        binarize: bool = True,
-    ) -> tuple[dict[str, torch.Tensor], dict[str, torch.Tensor]]:
-        """Extract canonical dotted-name masks and raw mask scores from ``CircuitModel``.
+    ) -> list[tuple[str, torch.Tensor, torch.Tensor | None, tuple[int, ...], int]]:
+        """Return ``(name, full_mask, raw_param, native_shape, out_axis)`` per mask layer.
 
-        Returns:
-            ``(binary_masks, raw_scores)`` keyed by the original model's dotted
-            layer names (with the ``"model."`` shim prefix stripped).
+        ``full_mask`` is the library's own hard ``_compute_mask("weight_mask_params")``
+        (already expanded to ``weight.shape``); ``native_shape`` is the shape of the
+        learned ``weight_mask_params`` and ``out_axis`` the weight's output-unit axis
+        (1 for HF GPT-2 ``Conv1D``, whose weight is ``(nx, nf)``; else 0).
         """
         from NeuroSurgeon.Masking.mask_layer import MaskLayer  # type: ignore
 
-        binary_masks: dict[str, torch.Tensor] = {}
-        raw_scores: dict[str, torch.Tensor] = {}
-
+        layers: list[tuple[str, torch.Tensor, torch.Tensor | None, tuple[int, ...], int]] = []
         was_training = self.circuit_model.training
         self.circuit_model.eval()
         try:
@@ -206,43 +204,102 @@ class NeuroSurgeonWrappedModel(nn.Module):
                     else name
                 )
                 raw_param = getattr(mod, "weight_mask_params", None)
-                if isinstance(raw_param, torch.Tensor):
-                    raw_scores[canonical] = raw_param.detach().clone()
+                raw = raw_param.detach().clone() if isinstance(raw_param, torch.Tensor) else None
                 with torch.no_grad():
                     compute_mask: Any = mod._compute_mask
                     mask_t = compute_mask("weight_mask_params").detach().clone()
-                if self.mask_unit == "neuron":
-                    # Collapse repeated in_features / in_channels dim to 1D unit mask
-                    if mask_t.ndim >= 2:
-                        mask_1d = mask_t.reshape(mask_t.shape[0], -1).any(dim=1)
-                    else:
-                        mask_1d = mask_t.bool()
-                    binary_masks[canonical] = mask_1d if binarize else mask_1d.float()
-                else:
-                    binary_masks[canonical] = (mask_t > 0.5) if binarize else mask_t
+                native_shape = tuple(raw.shape) if raw is not None else tuple(mask_t.shape)
+                out_axis = 1 if "GPTConv1D" in type(mod).__name__ else 0
+                layers.append((canonical, mask_t, raw, native_shape, out_axis))
         finally:
             self.circuit_model.train(was_training)
+        return layers
 
+    @staticmethod
+    def _is_per_unit(native_shape: tuple[int, ...], out_axis: int) -> bool:
+        """True if the native mask has one entry per output unit (all other dims are 1)."""
+        return all(d == 1 for i, d in enumerate(native_shape) if i != out_axis)
+
+    def _neuron_masks_are_units(
+        self, layers: list[tuple[str, torch.Tensor, torch.Tensor | None, tuple[int, ...], int]]
+    ) -> bool:
+        return self.mask_unit == "neuron" and all(
+            self._is_per_unit(ns, ax) for _, _, _, ns, ax in layers
+        )
+
+    def extract_mask_tensors(
+        self,
+        binarize: bool = True,
+    ) -> tuple[dict[str, torch.Tensor], dict[str, torch.Tensor]]:
+        """Extract canonical dotted-name masks and raw mask scores from ``CircuitModel``.
+
+        - ``mask_unit="weight"``: masks have ``weight.shape``.
+        - ``mask_unit="neuron"`` where every layer's library mask is one entry per output
+          unit (``Linear`` ``(out, 1)``, HF ``Conv1D`` ``(1, nf)``, ``1x1`` convs): 1D unit
+          masks ``(out_units,)`` along the true output axis.
+        - ``mask_unit="neuron"`` with any conv kernel > 1 (library mask ``(out, 1, kh, kw)``,
+          one entry per output channel *and kernel position*): masks are returned at full
+          ``weight.shape`` (the library's broadcast mask), for every layer, because they are
+          not per-output-unit and collapsing them would change the forward pass.
+
+        Returns:
+            ``(binary_masks, raw_scores)`` keyed by the original model's dotted
+            layer names (with the ``"model."`` shim prefix stripped).
+        """
+        layers = self._extract_layer_masks()
+        as_units = self._neuron_masks_are_units(layers)
+        binary_masks: dict[str, torch.Tensor] = {}
+        raw_scores: dict[str, torch.Tensor] = {}
+        for canonical, mask_t, raw, _native_shape, out_axis in layers:
+            if raw is not None:
+                raw_scores[canonical] = raw
+            hard = mask_t > 0.5
+            if as_units:
+                # Library mask is constant along every non-output axis: take the output axis.
+                index = [0] * hard.ndim
+                index[out_axis] = slice(None)  # type: ignore[call-overload]
+                unit = hard[tuple(index)].reshape(-1)
+                binary_masks[canonical] = unit if binarize else unit.float()
+            else:
+                binary_masks[canonical] = hard if binarize else mask_t
         return binary_masks, raw_scores
 
     def extract_subnetwork_mask(self, name: str = "neurosurgeon") -> Any:
-        """Export discovered mask as a canonical :class:`SubnetworkMask`."""
-        from positronixlab.tasks.masks import Granularity, SubnetworkMask
+        """Export discovered mask as a canonical :class:`SubnetworkMask`.
 
-        granularity: Granularity = "unit" if self.mask_unit == "neuron" else "weight"
+        Granularity is ``"unit"`` for neuron masks that are per-output-unit on every layer,
+        else ``"weight"``. Weight masks derived from broadcast neuron masks record the
+        library's native mask shape under ``metadata["native_mask_shapes"]`` so
+        :class:`~positronixlab.tasks.masks.MaskApplier` random controls sample over the
+        library's own mask elements.
+        """
+        from positronixlab.tasks.masks import (
+            NATIVE_SHAPES_KEY,
+            Granularity,
+            SubnetworkMask,
+        )
+
+        layers = self._extract_layer_masks()
+        as_units = self._neuron_masks_are_units(layers)
+        granularity: Granularity = "unit" if as_units else "weight"
         binary_masks, raw_scores = self.extract_mask_tensors(binarize=True)
         stats = self.l0_statistics()
+        metadata: dict[str, Any] = {
+            "method": f"neurosurgeon:{self.mask_method}",
+            "mask_unit": self.mask_unit,
+            "l0": stats.get("total_l0"),
+            "max_l0": stats.get("max_l0"),
+        }
+        if self.mask_unit == "neuron" and not as_units:
+            metadata[NATIVE_SHAPES_KEY] = {
+                canonical: tuple(int(d) for d in ns) for canonical, _, _, ns, _ in layers
+            }
         return SubnetworkMask(
             name=name,
             granularity=granularity,
             masks=binary_masks,
             scores=raw_scores if raw_scores else None,
-            metadata={
-                "method": f"neurosurgeon:{self.mask_method}",
-                "mask_unit": self.mask_unit,
-                "l0": stats.get("total_l0"),
-                "max_l0": stats.get("max_l0"),
-            },
+            metadata=metadata,
         )
 
 
@@ -294,6 +351,11 @@ def wrap_with_neurosurgeon(
     if not layers:
         raise ValueError("No maskable target_layers found in model.")
 
+    if mask_method == "magnitude_pruning" and mask_unit == "neuron":
+        raise ValueError(
+            "NeuroSurgeon magnitude_pruning always prunes individual weights; "
+            "mask_unit='neuron' is not supported for it. Use mask_unit='weight'."
+        )
     hparams = _default_mask_hparams(mask_method, mask_unit)
     if mask_hparams:
         hparams.update(mask_hparams)

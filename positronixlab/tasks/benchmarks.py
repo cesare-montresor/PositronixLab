@@ -32,6 +32,22 @@ from positronixlab.utils.telemetry import ResourceMonitor
 from positronixlab.utils.utils import save_data
 
 
+def resolve_split_loader(source: Any, split: str) -> Iterable[Any] | None:
+    """Return the ``split`` (``"train"``/``"val"``/``"test"``) loader of a provider or subtask.
+
+    Supports ``DataProvider`` / ``SubtaskSplit`` (``train_loader()`` etc. methods or
+    ``train``/``val``/``test`` properties) and plain objects exposing a ``split`` attribute.
+    Returns ``None`` if the split does not exist.
+    """
+    method = getattr(source, f"{split}_loader", None)
+    if callable(method):
+        built: Any = method()
+        if built is not None:
+            return built
+    loader: Any = getattr(source, split, None)
+    return None if callable(loader) else loader
+
+
 def default_eval_accuracy(model: nn.Module, dataloader: Iterable[Any]) -> float:
     """Compute top-1 accuracy on ``dataloader`` (supports 2- and 3-tuple batches)."""
     was_training = model.training
@@ -303,17 +319,33 @@ class ModularityBenchmark:
             "complement_sampled": None,
         }
         off_target_scores: dict[str, float] = {}
+        mode_errors: dict[str, str] = {}
 
         resolved_bias_mode = self.bias_mode if bias_mode is None else bias_mode
         for mode in self.modes:
-            with MaskApplier(model, mask, mode=mode, bias_mode=resolved_bias_mode, seed=self.seed):
+            try:
+                applier = MaskApplier(model, mask, mode=mode, bias_mode=resolved_bias_mode, seed=self.seed)
+                applier.__enter__()
+            except ValueError as exc:
+                if mode != "complement_sampled":
+                    raise
+                # Mask covers > 50 % of a layer: no complement sample of equal size exists
+                # (NeuroSurgeon raises too). Record it instead of aborting the whole run.
+                mode_errors[mode] = str(exc)
+                continue
+            try:
                 mode_scores[mode] = float(self.eval_fn(model, target_loader))
                 if mode == "zero_ablate" and off_target_loaders:
                     for other_name, other_loader in off_target_loaders.items():
                         if other_name == subtask:
                             continue
                         off_target_scores[other_name] = float(self.eval_fn(model, other_loader))
+            finally:
+                applier.__exit__(None, None, None)
 
+        metadata = dict(mask.metadata)
+        if mode_errors:
+            metadata["mode_errors"] = mode_errors
         return SubnetworkEvalResult(
             method=method,
             subtask=subtask,
@@ -326,7 +358,7 @@ class ModularityBenchmark:
             randomly_sampled_accuracy=mode_scores["randomly_sampled"],
             complement_sampled_accuracy=mode_scores["complement_sampled"],
             off_target_zero_ablate=off_target_scores,
-            metadata=dict(mask.metadata),
+            metadata=metadata,
             **counts,
         )
 
@@ -340,12 +372,19 @@ class ModularityBenchmark:
         model_arch: str = "unknown",
         reference_method: str = "atlas",
         metadata: dict[str, Any] | None = None,
+        eval_models: Mapping[str, nn.Module] | None = None,
     ) -> BenchmarkReport:
-        """Compare multiple discovery methods (supporting single masks or sparsity-sweep sequences)."""
+        """Compare multiple discovery methods (supporting single masks or sparsity-sweep sequences).
+
+        ``eval_models`` maps a method name to the model its masks are evaluated on (e.g. the
+        random-init model of an :class:`UntrainedModelBaseline`); other methods use ``model``.
+        Reported ``baselines`` are always those of ``model``.
+        """
         baselines = {
             subtask: float(self.eval_fn(model, loader))
             for subtask, loader in subtask_loaders.items()
         }
+        eval_models = dict(eval_models or {})
 
         results: list[SubnetworkEvalResult] = []
         primary_masks: dict[str, dict[str, SubnetworkMask]] = {}
@@ -362,15 +401,21 @@ class ModularityBenchmark:
                 )
                 if mask_list:
                     primary_masks[method][subtask] = mask_list[0]
+                m_model = eval_models.get(method, model)
+                m_base = (
+                    baselines[subtask]
+                    if m_model is model
+                    else float(self.eval_fn(m_model, subtask_loaders[subtask]))
+                )
                 for mask in mask_list:
                     results.append(
                         self.evaluate_mask(
-                            model,
+                            m_model,
                             mask,
                             subtask_loaders[subtask],
                             method=method,
                             subtask=subtask,
-                            baseline_accuracy=baselines[subtask],
+                            baseline_accuracy=m_base,
                             off_target_loaders=subtask_loaders,
                         )
                     )
@@ -608,7 +653,15 @@ def compute_confusion_delta(
 
 
 class CompositionalAblationBenchmark:
-    """Lepori et al. (NeurIPS 2023) 6-split compositional ablation matrix evaluator."""
+    """Lepori et al. (NeurIPS 2023) 6-split compositional ablation matrix evaluator.
+
+    Protocol (as in the original): masks are discovered on each subroutine's ``discover_split``
+    (default ``"train"``) and evaluated on ``eval_split`` (default ``"test"``). Accuracies are
+    clamped to ``chance_level`` before differencing (paper footnote 13); ``None`` infers
+    ``1 / compositional_dp.num_classes`` (0.25 for 4-way odd-one-out). Discoverers exposing
+    :meth:`~positronixlab.tasks.discoverer.SubnetworkDiscoverer.evaluation_model` (e.g.
+    :class:`UntrainedModelBaseline`) are evaluated on that model.
+    """
 
     def __init__(
         self,
@@ -616,11 +669,15 @@ class CompositionalAblationBenchmark:
         modes: Sequence[AblationMode] = ("retain", "zero_ablate", "complement_sampled"),
         bias_mode: BiasMode = "keep",
         seed: int = 42,
+        chance_level: float | None = None,
     ) -> None:
         self.eval_fn = eval_fn
         self.modes = tuple(modes)
+        if "zero_ablate" not in self.modes:
+            raise ValueError("CompositionalAblationBenchmark needs 'zero_ablate' in modes (selectivity uses it).")
         self.bias_mode: BiasMode = bias_mode
         self.seed = int(seed)
+        self.chance_level = chance_level
 
     def run(
         self,
@@ -633,7 +690,8 @@ class CompositionalAblationBenchmark:
         subtask_b: str | None = None,
         ablate_a: str | None = None,
         ablate_b: str | None = None,
-        split_loader_attr: str = "val",
+        discover_split: str = "train",
+        eval_split: str = "test",
         dataset_name: str | None = None,
         model_arch: str = "unknown",
     ) -> BenchmarkReport:
@@ -647,13 +705,10 @@ class CompositionalAblationBenchmark:
         name_a = subtask_a or (spec_keys[0] if len(spec_keys) >= 1 else "subtask_A")
         name_b = subtask_b or (spec_keys[1] if len(spec_keys) >= 2 else "subtask_B")
 
-        def _get_loader(split_name: str) -> Iterable[Any]:
-            sub = compositional_dp.get_subtask(split_name)
-            loader = getattr(sub, split_loader_attr, None)
+        def _get_loader(split_name: str, which: str) -> Iterable[Any]:
+            loader = resolve_split_loader(compositional_dp.get_subtask(split_name), which)
             if loader is None:
-                loader = getattr(sub, "test", None) or getattr(sub, "train", None)
-            if loader is None:
-                raise ValueError(f"Subtask split '{split_name}' has no '{split_loader_attr}' dataloader.")
+                raise ValueError(f"Subtask '{split_name}' has no '{which}' dataloader.")
             return loader
 
         eval_splits: list[str] = []
@@ -667,8 +722,15 @@ class CompositionalAblationBenchmark:
             if req not in eval_splits:
                 eval_splits.append(req)
 
-        loaders = {s: _get_loader(s) for s in eval_splits}
+        loaders = {s: _get_loader(s, eval_split) for s in eval_splits}
+        disc_names = [name_a, name_b] + (["base"] if "base" in eval_splits else [])
+        disc_loaders = {s: _get_loader(s, discover_split) for s in disc_names}
         baselines = {s: float(self.eval_fn(model, ldr)) for s, ldr in loaders.items()}
+
+        chance = self.chance_level
+        if chance is None:
+            n_classes = getattr(compositional_dp, "num_classes", None)
+            chance = 1.0 / float(n_classes) if isinstance(n_classes, int) and n_classes > 0 else 0.0
 
         # Resolve ablate_A / ablate_B split names for double-dissociation selectivity
         abl_a = ablate_a or (f"ablate_{name_a}" if f"ablate_{name_a}" in loaders else ("ablate_A" if "ablate_A" in loaders else name_a))
@@ -690,23 +752,30 @@ class CompositionalAblationBenchmark:
             mon = ResourceMonitor(device=device)
             with mon:
                 if hasattr(disc, "discover_subtasks"):
-                    ref_loader = loaders.get("base", loaders[name_a])
+                    ref_loader = disc_loaders.get("base", disc_loaders[name_a])
                     sub_masks = disc.discover_subtasks(  # type: ignore[attr-defined]
                         model,
                         ref_loader,
-                        {name_a: loaders[name_a], name_b: loaders[name_b]},
+                        {name_a: disc_loaders[name_a], name_b: disc_loaders[name_b]},
                         target_layers=target_layers,
                     )
                     mask_a = sub_masks[name_a]
                     mask_b = sub_masks[name_b]
                 else:
                     mask_a = disc.discover(
-                        model, loaders[name_a], target_layers=target_layers, mask_name=f"{method_name}_{name_a}"
+                        model, disc_loaders[name_a], target_layers=target_layers, mask_name=f"{method_name}_{name_a}"
                     )
                     mask_b = disc.discover(
-                        model, loaders[name_b], target_layers=target_layers, mask_name=f"{method_name}_{name_b}"
+                        model, disc_loaders[name_b], target_layers=target_layers, mask_name=f"{method_name}_{name_b}"
                     )
             snap = mon.snapshot
+
+            eval_model = disc.evaluation_model(model) if hasattr(disc, "evaluation_model") else model
+            method_baselines = (
+                baselines
+                if eval_model is model
+                else {s: float(self.eval_fn(eval_model, ldr)) for s, ldr in loaders.items()}
+            )
 
             algebra_masks: dict[str, SubnetworkMask] = {
                 name_a: mask_a,
@@ -722,12 +791,12 @@ class CompositionalAblationBenchmark:
                 split_zero_ablate[mask_label] = {}
                 for split_name in eval_splits:
                     res = bench.evaluate_mask(
-                        model,
+                        eval_model,
                         m,
                         loaders[split_name],
                         method=method_name,
                         subtask=f"{mask_label}@{split_name}",
-                        baseline_accuracy=baselines[split_name],
+                        baseline_accuracy=method_baselines[split_name],
                     )
                     res.metadata.setdefault("discovery_duration_sec", snap.wall_time_sec)
                     res.metadata.setdefault("peak_rss_mb", snap.peak_rss_mb)
@@ -738,17 +807,20 @@ class CompositionalAblationBenchmark:
                     if res.zero_ablate_accuracy is not None:
                         split_zero_ablate[mask_label][split_name] = res.zero_ablate_accuracy
 
-            sel_a_vs_b = (
-                split_zero_ablate[name_a].get(abl_a, 0.0) - split_zero_ablate[name_a].get(abl_b, 0.0)
-            )
-            sel_b_vs_a = (
-                split_zero_ablate[name_b].get(abl_b, 0.0) - split_zero_ablate[name_b].get(abl_a, 0.0)
-            )
+            def _za(
+                mask_label: str, split_name: str, za: dict[str, dict[str, float]] = split_zero_ablate
+            ) -> float:
+                return max(za[mask_label][split_name], chance)
+
+            sel_a_vs_b = _za(name_a, abl_a) - _za(name_a, abl_b)
+            sel_b_vs_a = _za(name_b, abl_b) - _za(name_b, abl_a)
             compositional_summary[method_name] = {
                 "selectivity_A_vs_B": float(sel_a_vs_b),
                 "selectivity_B_vs_A": float(sel_b_vs_a),
                 "mean_double_dissociation": float(0.5 * (sel_a_vs_b + sel_b_vs_a)),
                 "mask_iou": float(mask_a.iou(mask_b)),
+                "chance_level": float(chance),
+                "evaluated_on_untrained_model": eval_model is not model,
                 "discovery_duration_sec": snap.wall_time_sec,
                 "peak_rss_mb": snap.peak_rss_mb,
                 "peak_vram_mb": snap.peak_vram_mb,
@@ -759,7 +831,11 @@ class CompositionalAblationBenchmark:
             model_arch=model_arch,
             baselines=baselines,
             results=results,
-            metadata={"compositional_summary": compositional_summary},
+            metadata={
+                "compositional_summary": compositional_summary,
+                "discover_split": discover_split,
+                "eval_split": eval_split,
+            },
         )
 
 

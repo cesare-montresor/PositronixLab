@@ -86,6 +86,10 @@ def test_benchmark_cli_parser_and_smoke(tmp_path):
     assert (tmp_path / "report.json").is_file()
     assert (tmp_path / "report.csv").is_file()
     assert len(report.results) > 0
+    # Regression: subtasks must be discovered on train and evaluated on test, not collapsed to "full"
+    assert {"add", "mul"} <= {r.subtask for r in report.results}
+    assert report.metadata["discover_split"] == "train"
+    assert report.metadata["eval_split"] == "test"
 
 
 def test_sota_template_dataset_names_are_registered():

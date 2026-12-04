@@ -990,3 +990,19 @@ class TestMathDataProviderAutoDownload:
         assert len(p.dataset_test) == 4
         assert p.x_shape == (20,)
         assert p.y_shape == (6,)
+
+
+def test_cvr_split_seed_blocks_are_disjoint():
+    """Regression: CVR items are seeded ``base + idx``; no split/subtask may regenerate another's items."""
+    from positronixlab.dataprovider.cvr_oddoneout_dataprovider import CVROddOneOutDataProvider
+
+    dp = CVROddOneOutDataProvider(n_train=900, n_val=8, n_test=8, image_size=8, num_workers=0)
+    ranges = []
+    for name in dp.list_subtasks():
+        sub = dp.get_subtask(name)
+        for ds in (sub.dataset_train, sub.dataset_val, sub.dataset_test):
+            ranges.append((ds.task_fn_name, range(ds.seed, ds.seed + len(ds))))
+    for i, (fn_a, ra) in enumerate(ranges):
+        for fn_b, rb in ranges[i + 1 :]:
+            if fn_a == fn_b:
+                assert not set(ra) & set(rb)
