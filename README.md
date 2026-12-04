@@ -40,7 +40,7 @@ PositronixLab keeps its core lightweight and exposes optional capabilities as ex
 | **UMAP** | `pip install "positronixlab[umap]"` | `umap-learn` (CPU manifold projection; `cuML` auto-detected if installed) |
 | **SOTA Baselines** | `pip install "positronixlab[baselines]"` | `NeuroSurgeon`, `transformers`, `opencv-python-headless`, `pillow` |
 | **Everything** | `pip install "positronixlab[all]"` | All runtime extras above |
-| **Development** | `pip install "positronixlab[dev]"` | `pytest`, `pytest-cov`, `pytest-xdist`, `ruff`, `mypy`, `pyright` |
+| **Development** | `pip install "positronixlab[dev]"` | `pytest`, `pytest-cov`, `pytest-xdist`, `ruff`, `pyright` |
 
 To install from source in editable mode:
 

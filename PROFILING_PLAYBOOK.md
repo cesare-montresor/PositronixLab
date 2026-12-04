@@ -714,7 +714,7 @@ Run both the micro-profiler and the relevant profilers from Phase 0:
 3. **Run all verification gates after each change:**
    - Full test suite (e.g., `pytest` or `python -m unittest discover`).
    - Linter (e.g., `ruff check`).
-   - Typecheckers (e.g., `mypy`, `pyright`).
+   - Typecheckers (e.g., `pyright`).
 4. **Re-run the exact same `profile_bottlenecks.py` benchmark** on the same machine.
 5. **Report a Before vs. After comparison table:**
 

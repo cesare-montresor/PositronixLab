@@ -73,7 +73,6 @@ dev = [
     "pytest-cov",
     "pytest-xdist",
     "ruff",
-    "mypy",
     "pyright",
 ]
 all = [
@@ -126,13 +125,6 @@ ignore = [
 [tool.ruff.format]
 quote-style = "double"
 indent-style = "space"
-
-[tool.mypy]
-python_version = "3.12"
-files = ["positronixlab"]
-exclude = ["positronixlab/baselines/lepori/_cvr_gen/"]
-ignore_missing_imports = true
-show_error_codes = true
 
 [tool.pyright]
 pythonVersion = "3.12"
