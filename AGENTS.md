@@ -1,5 +1,5 @@
 ## Keeping this file current
-Last synced: d758b4d
+Last synced: 52afa07
 
 At the start of every session:
 1. Find commits since the last sync: `git log --oneline <Last synced hash>..HEAD`
@@ -82,6 +82,8 @@ Split from a single monorepo into 4 sibling repos (plus SOTA reference symlinks 
 - Keep `drop_last=True` as the default across `DataProvider`/`DataReader` splits (`drop_last=False` causes partial-batch crashes downstream).
 - Keep typo in `modularspace/custertracker.py` (re-exported in `modularspace/__init__.py`) unless updating all callers.
 - Import layering: low-level modules (`modelprobe`, `modularobserver`, `spacemath`, `stats`) must not import `baselines`/`tasks` at module level — `baselines` → `tasks` → `atlas_discoverer` → `activation_cache` forms a cycle; defer such imports into the function (see `ActivationCache.build`).
+- `SubtaskSplit` exposes `train_loader()`/`val_loader()`/`test_loader()` methods, not `.train`/`.val`/`.test` attributes; use `tasks.benchmarks.resolve_split_loader(obj, split)`. Test fakes with `SimpleNamespace(val=...)` once hid this.
+- SOTA comparisons must discover masks on **train** and evaluate on **test**; remaining fidelity gaps vs the original Csordás/Lepori/NeuroSurgeon code are tracked in `reports/open/SOTA_fidelity_audit.md`.
 - `stats/common.py:_as_tensor()` may return a view over recycled IPC/cudagraph buffers; callers retaining values must `.clone()`.
 - All 92 original `xfail` bugs are resolved (0 `xfail`s in `tests/`); remaining non-`xfail` items are tracked under `reports/open/`.
 
