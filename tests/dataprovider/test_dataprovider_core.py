@@ -9,7 +9,7 @@ Covers:
 - `DataProviderFactory` routing and `MetaTransform` flattening
 - Offline concrete providers (`Iris`, `Math`, `SCAN`, `OddOneOut`, `CVR`, `Syneval`,
   and `HIGGS` against a temporary mock `.npy` file)
-- Strict `xfail` pins for confirmed defects documented in `analysis.md`
+- Regression tests for previously confirmed (now fixed) defects
 """
 
 from __future__ import annotations

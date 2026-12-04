@@ -5,15 +5,13 @@ Demonstrates:
   2. DisplacementFilter (standalone spatial gate)
   3. Reducers (Last, Ema, Mean, Window, Displacement)
   4. Stream (ingest / due / drain / merge_streams) + OverallProcessor
-  5. UmapProcessor (uses a lightweight CPU stub if cuML is unavailable)
+  5. UmapProcessor (uses a lightweight CPU stub if umap-learn/cuML is unavailable)
 
 Run:
-  .venv/bin/python positronixlab/stats/examples/example_stats.py
+  .venv/bin/python examples/stats/example_stats.py
 """
 
-import sys
 import time
-import types
 
 import numpy as np
 import torch
@@ -30,39 +28,32 @@ from positronixlab.stats.reducer import (
 
 
 def _ensure_umap_backend() -> bool:
-    """Return True if real cuML/UMAP loaded, else install a tiny CPU stub.
+    """Return True if umap-learn/cuML is installed, else patch in a tiny CPU stub.
 
-    Workaround for processor.py:14 unconditional `from cuml.manifold.umap import UMAP`.
+    ``positronixlab.stats.processor`` sets ``UMAP = None`` when neither backend is
+    available and ``UmapProcessor`` raises at fit time, so the stub keeps this demo
+    runnable without the ``[umap]`` extra.
     """
-    try:
-        import positronixlab.stats.processor  # noqa: F401
+    import positronixlab.stats.processor as processor
 
+    if processor.UMAP is not None:
         return True
-    except (ImportError, OSError):
 
-        class _StubUMAP:
-            def __init__(self, n_components=2, **_kwargs):
-                self.n_components = n_components
+    class _StubUMAP:
+        def __init__(self, n_components=2, **_kwargs):
+            self.n_components = n_components
 
-            def fit(self, x):
-                return self
+        def fit(self, x):
+            return self
 
-            def transform(self, x):
-                return np.asarray(x, dtype=np.float32)[:, : self.n_components].copy()
+        def transform(self, x):
+            return np.asarray(x, dtype=np.float32)[:, : self.n_components].copy()
 
-            def fit_transform(self, x):
-                return self.transform(x)
+        def fit_transform(self, x):
+            return self.transform(x)
 
-        cuml_mod = types.ModuleType("cuml")
-        manifold_mod = types.ModuleType("cuml.manifold")
-        umap_mod = types.ModuleType("cuml.manifold.umap")
-        manifold_mod.UMAP = _StubUMAP
-        umap_mod.UMAP = _StubUMAP
-        cuml_mod.manifold = manifold_mod
-        sys.modules["cuml"] = cuml_mod
-        sys.modules["cuml.manifold"] = manifold_mod
-        sys.modules["cuml.manifold.umap"] = umap_mod
-        return False
+    processor.UMAP = _StubUMAP
+    return False
 
 
 def main() -> None:
@@ -72,7 +63,7 @@ def main() -> None:
     from positronixlab.stats.processor import UmapProcessor
     from positronixlab.stats.stream import Stream
 
-    print(f"=== positronixlab.stats CPU example (real cuML/UMAP: {has_real_umap}) ===\n")
+    print(f"=== positronixlab.stats CPU example (real UMAP backend: {has_real_umap}) ===\n")
 
     # 1. Conversion helpers
     raw_t = torch.tensor([1.0, 2.0], dtype=torch.float64, requires_grad=True)

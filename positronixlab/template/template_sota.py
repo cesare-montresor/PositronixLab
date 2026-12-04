@@ -70,9 +70,13 @@ class TemplateSotaAddMul(TemplateAtlasV2):
 class TemplateSotaCVR(TemplateAtlasV2):
     """SOTA modularity HPO template for Lepori CVR compositional vision benchmark."""
 
-    def __init__(self, name: str | None = None) -> None:
+    TASKS = ("inside_contact", "inside_count", "contact_count")
+
+    def __init__(self, name: str | None = None, task: str = "inside_contact") -> None:
+        if task not in self.TASKS:
+            raise ValueError(f"Unknown CVR task {task!r}; expected one of {self.TASKS}")
         super().__init__(name)
-        self.add_fixed("dataset_name", "lepori:cvr", "str")
+        self.add_fixed("dataset_name", f"lepori:cvr_{task}", "str")
         self.add_fixed("model_arch", "lepori:cvr_resnet50", "str")
         self.add_choice("modular_space_reducer", ["conv_l2", "conv_locality", "conv_max"], "str")
         self.add_fixed("nas_objective", "atlas_selectivity, -atlas_unit_sparsity", "str")
@@ -81,9 +85,13 @@ class TemplateSotaCVR(TemplateAtlasV2):
 class TemplateSotaSynEval(TemplateAtlasV2):
     """SOTA modularity HPO template for Lepori SynEval BERT benchmark."""
 
-    def __init__(self, name: str | None = None) -> None:
+    TASKS = ("sv_singular", "sv_plural", "pro_ant_singular", "pro_ant_plural")
+
+    def __init__(self, name: str | None = None, task: str = "sv_singular") -> None:
+        if task not in self.TASKS:
+            raise ValueError(f"Unknown SynEval task {task!r}; expected one of {self.TASKS}")
         super().__init__(name)
-        self.add_fixed("dataset_name", "lepori:syneval", "str")
+        self.add_fixed("dataset_name", f"lepori:syneval_{task}", "str")
         self.add_fixed("model_arch", "lepori:syneval_bert", "str")
         self.add_choice("modular_space_reducer", ["seq_cls", "seq_mean", "seq_max", "seq_energy"], "str")
         self.add_fixed("nas_objective", "atlas_selectivity, -atlas_unit_sparsity", "str")

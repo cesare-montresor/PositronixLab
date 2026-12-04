@@ -165,6 +165,20 @@ labels = np.array([0] * 16 + [1] * 16)
 centroids = umap_proc.centroids_2d("fc1", labels)  # shape (2, 2), float32
 ```
 
+## Comparing Per-Seed Results
+
+```python
+from positronixlab.stats import mean_std_ci95, paired_cohens_d, paired_ttest_p, pearson_r
+
+atlas = [0.91, 0.88, 0.93, 0.90]      # one value per seed
+baseline = [0.85, 0.86, 0.84, 0.87]
+
+mean, std, ci = mean_std_ci95(atlas)   # report as mean ± ci
+p = paired_ttest_p(atlas, baseline)    # paired: same seeds, same order
+d = paired_cohens_d(atlas, baseline)
+r = pearson_r(atlas, baseline)         # None for n < 3
+```
+
 ## Threading & Buffer Ownership Model
 
 | Operation | Intended Thread | Locking Notes |
@@ -187,7 +201,7 @@ Rules of thumb:
 
 | Symptom | Cause / Fix |
 |---|---|
-| `ImportError` when instantiating `UmapProcessor` | Neither `cuml` nor `umap-learn` is installed; install `umap-learn` (CPU) or `cuml` (GPU). |
+| `ImportError` on the first `UmapProcessor` fit (construction succeeds) | Neither `cuml` nor `umap-learn` is installed; `pip install "positronixlab[umap]"` (CPU) or install `cuml` (GPU). |
 | No output from `UmapProcessor` while `progress()` grows | Expected during the initial `n_samples` collection phase; wait or lower `n_samples`. |
 | `Stream.due()` stays `False` with `DisplacementReducer` | Ingested frames did not exceed `threshold`, so `reducer._dirty` remained empty and `_count` was not incremented. |
 | `UmapProcessor` collection resets unexpectedly | Input feature dimensions (`shape[1:]`) changed during collection; buffer clears by design. |

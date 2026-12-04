@@ -139,7 +139,11 @@ model.basepath = "/tmp/checkpoints"
 saved_path = model.save()              # /tmp/checkpoints/classifier.pth
 
 reloaded = MetaModel("classifier", cfg, device="cpu")
-reloaded.load(saved_path)  # or reloaded.load() using model.basepath / model.name
+reloaded.load(saved_path)
+# A fresh instance has basepath=None, so a bare reloaded.load() would look in
+# ./checkpoint/classifier.pth. Set basepath first to load by name:
+# reloaded.basepath = "/tmp/checkpoints"; reloaded.load()
+# load() returns None (without raising) if the checkpoint file does not exist.
 ```
 
 ## 7. Runnable Example

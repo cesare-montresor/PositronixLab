@@ -166,7 +166,7 @@ __init__(config, options)
 - `all_plugins_terminated()` — `True` iff at least one plugin is loaded and none have `process_alive == True`.
 - `is_error()` — `True` if any plugin's `worker_status.state == "error"`, or if a plugin process died abruptly (`not status.process_alive` while `worker_status.state == "running"`).
 - `get_errors()` — returns `{plugin_id: [error_msgs]}` preferring `worker_status.errors` (stringifying list/tuple entries), falling back to `plugin_errors(plugin_id)` (wrapped in `try/except`) when alive, or formatting a positive integer error count as `["Worker reported N error(s)"]`.
-- `wait(...)` — blocks until `is_complete()`, error, or `timeout_sec`. Records collected errors in `self._last_errors` on error or timeout, and deduplicates repeated identical error logs when `terminate_on_error=False`.
+- `wait(...)` — blocks until `is_complete()`, error, or `timeout_sec`. Records collected errors in `self._last_errors` on error or timeout; on timeout it calls `shutdown()` and raises `TimeoutError` (on error with `terminate_on_error=True` it shuts down and raises `RuntimeError`). Deduplicates repeated identical error logs when `terminate_on_error=False`.
 - `shutdown()` / `close()` — idempotent teardown; `Pipeline` supports `with MyPipeline(...) as p:`.
 
 ---

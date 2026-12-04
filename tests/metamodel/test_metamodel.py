@@ -283,7 +283,7 @@ class TestMetaModel:
         with pytest.raises(ValueError, match="Unsupported activation"):
             MetaModel("bad", MetaModelConfig(activation="gelu"))
 
-    # --- Confirmed bug xfail tests ---
+    # --- Regression tests for previously confirmed (now fixed) bugs ---
 
     def test_init_respects_cpu_device_arg(self):
         if not torch.cuda.is_available():
@@ -418,6 +418,16 @@ class TestMetaModel:
 # ---------------------------------------------------------------------------
 # MetaTransform
 # ---------------------------------------------------------------------------
+
+class TestMetaModelCNNOnImages:
+    def test_cnn_classifier_forward_on_mnist_shape(self):
+        """Regression: pool+flatten output block must not be wrapped in a residual skip."""
+        cfg = MetaModelConfig(model_type="cnn", input_data_shape=1, output_data_shape=10, cnn_kernel_size=3)
+        model = MetaModel("cnn_mnist", cfg)
+        device = next(model.parameters()).device
+        out = model(torch.randn(4, 1, 28, 28, device=device))
+        assert out.shape == (4, 10)
+
 
 class TestMetaTransform:
     def test_pipeline_normalize_flatten_dtype(self):

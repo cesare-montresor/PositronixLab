@@ -59,13 +59,12 @@ class AtlasDiscoverer(SubnetworkDiscoverer):
     """Unsupervised functional-modularity discoverer powered by PositronixLab Atlas.
 
     Workflow:
-    1. Attaches leak-free forward hooks (``try/finally``) to ``target_layers``.
+    1. Captures ``target_layers`` activations via a zero-mutation :class:`ModelProbe`.
     2. Projects each layer's computation units (CUs) into a decoupled embedding
        space via :class:`LayerSpace` over ``atlas_epochs`` passes.
     3. Clusters CU embeddings into functional groups via :class:`ModularClusterKmeans`.
     4. Attributes clusters to a target dataloader (``discover``) or to multiple
-       classes / subtasks in one shared Atlas pass (``discover_per_class``,
-       ``discover_subtasks``), emitting canonical ``SubnetworkMask(granularity="unit")``
+       subtasks in one shared Atlas pass (``discover_subtasks``), emitting canonical ``SubnetworkMask(granularity="unit")``
        objects.
     """
 

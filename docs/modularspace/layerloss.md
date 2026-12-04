@@ -43,6 +43,8 @@ some considerations:
 2- clusters_labels will drive a cluster_loss. The way i want to use them is the following: when i identify active/inactive is normal that they might belong to diffenrent cluster, but also, withing that cluster some could be active and some inactive. what i want to do is to use those 2 informations combined to "split" the cluster using the optimizer, so for a given cluster "push away" active from inactives. A part of my mind suggest me that, the same method applied to all position, could be applied identical to individual clusters which contains both active and inactive ( pure clusters don't need it )
 
 
+> **Note:** The code excerpts below are historical V1 snapshots (that logic now lives in `positronixlab/modularspace/modularspace.py`, legacy `ModularSpace`). The current implementation is `LayerSpace.process_activations` in [`positronixlab/modularspace/layerspace.py`](../../positronixlab/modularspace/layerspace.py), which differs.
+
 # from spacemath.py
 
 

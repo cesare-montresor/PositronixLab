@@ -86,3 +86,18 @@ def test_benchmark_cli_parser_and_smoke(tmp_path):
     assert (tmp_path / "report.json").is_file()
     assert (tmp_path / "report.csv").is_file()
     assert len(report.results) > 0
+
+
+def test_sota_template_dataset_names_are_registered():
+    """Regression: SOTA templates must reference dataset keys the factory can build."""
+    import pytest
+
+    from positronixlab.dataprovider import DataProviderFactory
+
+    available = set(DataProviderFactory.list_available())
+    for cls in (TemplateSotaAddMul, TemplateSotaCVR, TemplateSotaSynEval):
+        for task in getattr(cls, "TASKS", (None,)):
+            inst = cls() if task is None else cls(task=task)
+            assert inst.get_fixed()["dataset_name"] in available
+    with pytest.raises(ValueError):
+        TemplateSotaCVR(task="not_a_task")

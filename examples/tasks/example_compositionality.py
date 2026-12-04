@@ -3,7 +3,7 @@ Self-contained CPU example demonstrating downstream modularity and
 compositionality evaluation without requiring external .pkl or .pth fixtures.
 
 Run from the repository root:
-    .venv/bin/python positronixlab/tasks/examples/example_compositionality.py
+    .venv/bin/python examples/tasks/example_compositionality.py
 """
 
 from types import SimpleNamespace

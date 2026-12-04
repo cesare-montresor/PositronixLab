@@ -436,7 +436,7 @@ class TestDeeplearningEval:
 
 
 # ---------------------------------------------------------------------------
-# Confirmed Bug Regression Tests (strict xfail until fixed)
+# Regression tests for previously confirmed (now fixed) bugs
 # ---------------------------------------------------------------------------
 
 

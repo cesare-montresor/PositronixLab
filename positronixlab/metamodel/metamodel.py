@@ -299,7 +299,8 @@ class MetaModel(BaseModel):
             output['dropout'] = nn.Dropout(self.config.dropout)
 
         block = nn.Sequential(output)
-        if output_residual and not is_last_layer and input_dim == output_dim:
+        # A pool+flatten block changes the tensor shape, so it cannot carry a residual skip.
+        if output_residual and not is_last_layer and input_dim == output_dim and "pool" not in output:
             block = ResNet(block)
         
 

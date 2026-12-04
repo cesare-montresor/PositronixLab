@@ -59,7 +59,7 @@ It sits between a PyTorch model and downstream consumers such as `ModularSpace` 
 | `positronixlab/modularobserver/__init__.py` | Eager exports (`ModelMapper`, `ModelGraph`, `ModelNode`, `ModelEdge`, `GraphFormatter`, `TRACE_ALWAYS`, `extract_layer_io_metrics`, `LayerObserver`) and PEP 562 lazy exports (`ModularObserver`, `ActivationCache`, `infer_layer_info`, `reduce_activation_2d`) | Active |
 | `positronixlab/modularobserver/modelmapper.py` | `TRACE_ALWAYS`, `extract_layer_io_metrics`, `ModelNode`, `ModelEdge`, `ModelGraph`, `GraphFormatter`, `_MapperInterceptor`, `ModelMapper` | Active |
 | `positronixlab/modularobserver/modularobserver.py` | `ModularObserver` and callback type aliases (`PreForwardCallback`, `ForwardCallback`, `WeightCallback`) | Active |
-| `positronixlab/modularobserver/activation_cache.py` | `CACHE_FORMAT_VERSION`, `reduce_activation_2d`, `infer_layer_info`, `ActivationCache` (content-addressed disk cache for frozen-model activations and scores; no `parallelazy` dep) | Active |
+| `positronixlab/modularobserver/activation_cache.py` | `CACHE_FORMAT_VERSION`, `reduce_activation_2d`, `infer_layer_info`, `ActivationCache` (content-addressed disk cache for frozen-model activations and scores; no `parallelazy` dep; depends on `modelprobe` and `spacemath.scoring`, plus `baselines`/`tasks` imported lazily inside `build()`) | Active |
 | `positronixlab/modularobserver/layerobserver.py` | `LayerObserver` standalone per-layer hook wrapper (not currently wired into `ModularObserver`) | Standalone |
 
 ---
@@ -152,7 +152,7 @@ When `device` is omitted, `ModularObserver` infers it from `model.device`, then 
 
 ### `activation_cache.py`
 
-Content-addressed disk cache for frozen-model layer activations or `[-1, 1]` unit scores, lazily exported from `positronixlab.modularobserver` with zero `parallelazy` dependency.
+Content-addressed disk cache for frozen-model layer activations or `[-1, 1]` unit scores, lazily exported from `positronixlab.modularobserver` with zero `parallelazy` dependency. Imports `positronixlab.modelprobe` and `positronixlab.spacemath.scoring` at module level; `positronixlab.baselines.base` / `positronixlab.tasks.discoverer` are imported inside `build()` to avoid a circular import (`tasks.atlas_discoverer` imports this module).
 
 - **`CACHE_FORMAT_VERSION = 3`**: Format version validated on `try_load()`.
 - **`reduce_activation_2d(act: torch.Tensor, module: nn.Module | None = None) -> torch.Tensor`**: Reduces layer activations to 2D `(B, U)` (pass-through for 2D; spatial mean for `_ConvNd` / 4D; sequence mean over `dim=1` for 3D; flatten otherwise).
@@ -173,7 +173,7 @@ Content-addressed disk cache for frozen-model layer activations or `[-1, 1]` uni
   ```
   - `compute_cache_path(cache_root, *, signature_fields, cache_mode="activations", cache_dtype="float32", prefix="cache", scoring="quantile", active_q=0.80, reducer=None, apply_activation=False) -> Path`: Deterministic SHA-1 content-addressed directory path under `cache_root`.
   - `try_load() -> tuple[dict[str, Any], dict[str, torch.Tensor]] | None`: Loads `(metadata, tensors)` from `metadata.pt` / `tensors.pt` with `weights_only=True` if format version and `cache_mode` match.
-  - `build(model, dataloader, *, device=None, target_layers=None, extra_metadata=None) -> tuple[dict[str, Any], dict[str, torch.Tensor]]`: Runs a single `eval()` + `torch.no_grad()` pass over `dataloader`, detaches/reduces (or scores) activations onto CPU, and persists atomically via PID-scoped temp files and `os.replace`.
+  - `build(model, dataloader, *, device=None, target_layers=None, extra_metadata=None) -> tuple[dict[str, Any], dict[str, torch.Tensor]]`: Runs a single `eval()` + `torch.no_grad()` pass over `dataloader`, detaches/reduces (or scores) activations onto CPU, and persists atomically via PID-scoped temp files and `os.replace`. Capture uses `ModelProbe(mode="fx", fallback_to_async_hook=True, warn_on_fallback=False, backpressure=UnboundedPolicy())`; raises `RuntimeError` (chained from `probe.last_error`) if any callback errored or any frame was dropped. `target_layers=None` defaults to `baselines.base.get_maskable_layer_names(model)`.
   - `load_or_build(model_and_loader_fn, *, force_rebuild=False, device=None, target_layers=None, extra_metadata=None) -> tuple[dict[str, Any], dict[str, torch.Tensor], bool]`: Returns `(meta, tensors, cache_hit)`, invoking `model_and_loader_fn()` only on a cache miss (or when `force_rebuild=True`).
 
 ---

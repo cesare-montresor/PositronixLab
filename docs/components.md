@@ -30,7 +30,7 @@ Adaptive clustering and identity tracking over CU embeddings:
 
 ### `tasks` & `baselines`
 Unified contract for discovering, applying, and benchmarking functional subnetworks:
-- `tasks`: `SubnetworkMask`, non-destructive `MaskApplier` (`zero`, `mean`, `resample`, `retain`, `inverse`), `AtlasDiscoverer`, `RandomMaskDiscoverer`, `UntrainedModelBaseline`, `ModularityBenchmark`, `CompositionalAblationBenchmark`, and `benchmark_cli`.
+- `tasks`: `SubnetworkMask`, non-destructive `MaskApplier` (`retain`, `zero_ablate`, `random_ablate`, `randomly_sampled`, `complement_sampled`), `AtlasDiscoverer` (incl. `calibrate_masks_for_retention`, `strip_output_layer`), `RandomMaskDiscoverer`, `UntrainedModelBaseline`, `ModularityBenchmark`, `CompositionalAblationBenchmark`, `pairwise_mask_stability_iou`, and `benchmark_cli`.
 - `baselines`: SOTA adapters, models, datasets, and discoverers for **Csordás et al.** (`CsordasGumbelDiscoverer`), **Lepori et al.** (`ContinuousSparsificationDiscoverer`), and **NeuroSurgeon** (`NeuroSurgeonDiscoverer`), plus `ModelLoader`, `DataProviderLoader`, and `CheckpointStore`/`BaselineArtifactLoader`.
 
 ## Models, Datasets & Training
@@ -50,6 +50,6 @@ Unified contract for discovering, applying, and benchmarking functional subnetwo
 - `nas`: Ax 1.3+ multi-objective `Experiment` (with `max_consecutive_failures`), `TrialConfig`, and `TrialPipeline` (with `ResourceMonitor` telemetry).
 
 ### `stats`, `modularui`, & `utils`
-- `stats`: streaming `Reducer`s (`Last`, `Ema`, `Mean`, `Window`, `Displacement`), `DisplacementFilter`, `UmapProcessor`, `OverallProcessor`, and `Stream`.
+- `stats`: streaming `Reducer`s (`Last`, `Ema`, `Mean`, `Window`, `Displacement`), `DisplacementFilter`, `UmapProcessor`, `OverallProcessor`, `Stream`, and paired/summary statistics (`hypothesis.py`: `mean_std_ci95`, `paired_ttest_p`, `paired_cohens_d`, `pearson_r`).
 - `modularui`: thread-safe Dash/Plotly/Cytoscape live dashboard (`ModularUI`, `UILocks`, layouts, docks, components, plots).
 - `utils`: seeding, `session_path`, `save_data`/`load_data`, `atomic_write_json`, `to_plain_python`, `ResourceMonitor` telemetry, and tensor helpers.

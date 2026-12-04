@@ -4,7 +4,7 @@ via `from_dict()`, immutable `with_updates()`, deterministic `signature()` hashi
 and YAML/JSON round-trip persistence.
 
 Run:
-    .venv/bin/python positronixlab/pipeline/examples/example_pipeline_config.py
+    .venv/bin/python examples/pipeline/example_pipeline_config.py
 """
 
 from __future__ import annotations

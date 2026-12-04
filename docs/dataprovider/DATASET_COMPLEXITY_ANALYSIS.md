@@ -2,7 +2,7 @@
 
 > **Status:** Implemented (`positronixlab/dataprovider/complexity.py`, `tests/dataprovider/test_complexity.py`) — open for NAS integration & future expansion  
 > **Target Modules:** `positronixlab/dataprovider/` (implemented), `positronixlab/nas/` & `positronixlab/template/` (future search-space integration)  
-> **Related Docs:** [`DATAPROVIDER_SYSTEM.md`](DATAPROVIDER_SYSTEM.md), [`DATAPROVIDER_USAGE.md`](DATAPROVIDER_USAGE.md), [`NAS_SYSTEM.md`](../nas/NAS_SYSTEM.md), [`MetaModelV2.md`](../metamodel/MetaModelV2.md)
+> **Related Docs:** [`DATAPROVIDER_SYSTEM.md`](DATAPROVIDER_SYSTEM.md), [`DATAPROVIDER_USAGE.md`](DATAPROVIDER_USAGE.md), [`NAS_SYSTEM.md`](../nas/NAS_SYSTEM.md) (`MetaModelV2` references below are proposed future work; no such module exists yet)
 
 ---
 
@@ -139,7 +139,8 @@ Keep the implementation self-contained and lazily exported from `positronixlab/d
 @dataclass(frozen=True)
 class DatasetComplexity:
     # Metadata
-    task_type: Literal["classification", "regression", "unsupervised"]
+    modality: ModalityType  # "flat" | "spatial_1d" | "spatial_2d" | "spatial_3d" | "seq_continuous" | "seq_discrete"
+    task_type: TaskType     # "classification" | "multi_label" | "regression" | "forecasting" | "language_modeling" | "unsupervised"
     n_train: int
     input_shape: tuple[int, ...]
     ambient_dim: int
@@ -151,6 +152,7 @@ class DatasetComplexity:
     participation_ratio: float
     pca_dim_95: int
     twonn_dim: float
+    curvature_ratio: float
 
     # Axis 2: Separability & non-linearity
     linear_score: float | None          # normalized accuracy or R^2
@@ -167,22 +169,23 @@ class DatasetComplexity:
     spatial_autocorr: float | None      # only for spatial tensors
     sample_to_complexity: float
     label_entropy: float | None
+    masked_predictability: float | None = None
     modality_probes: dict[str, float] = field(default_factory=dict)
 
     # Optional composite summary in [0, 1]
-    composite_score: float
+    composite_score: float = 0.0
 
     def to_dict(self) -> dict[str, Any]: ...
 ```
 
 ### 5.2 DataProvider Integration
 
-- Standalone function: `compute_complexity(provider: DataProvider, *, max_samples: int = 4096, k: int = 5, seed: int = 42, device: str | torch.device = "cpu") -> DatasetComplexity`.
+- Standalone function: `compute_complexity(source: DataProvider | Dataset | tuple[Tensor, Tensor | None] | Tensor, *, split: str = "train", max_samples: int = 2048, k: int = 5, seed: int = 42, modality: str | None = None, task_type: str | None = None, encoder: Callable[[Tensor], Tensor] | None = None, compute_masked_predictability: bool | None = None, device: str | torch.device = "cpu") -> DatasetComplexity`.
 - Cached convenience method on `DataProvider` ([`dataprovider.py`](../../positronixlab/dataprovider/dataprovider.py)):
   ```python
-  profile = provider.complexity(max_samples=4096)
+  profile = provider.complexity(max_samples=2048)
   ```
-  Caches by `(max_samples, k, seed)` on the instance so repeated queries during pipeline/NAS setup are free.
+  Caches by `(split, max_samples, k, seed, modality, task_type, compute_masked_predictability)` on the instance (`seed` defaults to `provider.seed`) so repeated queries during pipeline/NAS setup are free. The cache is bypassed (and not populated) when an `encoder` is given; `force_recompute=True` skips the cache lookup.
 - **Sampling strategy:**
   - Fast path for `BaseTensorDataset`: direct indexed tensor slicing (zero DataLoader overhead).
   - Fallback for arbitrary PyTorch `Dataset`: deterministic `Subset` sampling via `torch.Generator(seed)`.
@@ -197,9 +200,9 @@ A key design principle is **soft priors over hard cutoffs**: heuristics should *
 ### Three Progressive Integration Levels
 
 1. **Level 1 — Logging & Telemetry (Zero Risk):**
-   Compute `provider.complexity()` once at `Experiment` startup and persist `dataset_complexity` into `experiment.yaml`. Over time, every NAS run automatically builds an empirical table of `(DatasetComplexity → Best Architecture & Metrics)`.
+   *(Planned — not implemented: `nas/experiment.py:_save_experiment_metadata` does not record complexity yet.)* Compute `provider.complexity()` once at `Experiment` startup and persist `dataset_complexity` into `experiment.yaml`. Over time, every NAS run automatically builds an empirical table of `(DatasetComplexity → Best Architecture & Metrics)`.
 2. **Level 2 — Search-Space Priors & Warm-Starting:**
-   Provide a pure-Python heuristic mapper `suggest_nas_priors(complexity: DatasetComplexity) -> dict[str, Any]` that `TemplateBase` (or `MetaModelV2`'s search-space projector) can consume to:
+   Provide a pure-Python heuristic mapper `suggest_nas_priors(complexity: DatasetComplexity) -> dict[str, Any]` (implemented in `complexity.py`; not yet wired into NAS) that `TemplateBase` (or a future `MetaModelV2` search-space projector) can consume to:
    - Anchor `hidden_dim` bounds around `effective_rank`, `pca_dim_95`, and `num_classes`.
    - Set minimum `num_layers` floor from `nonlinearity_gap` and `representation_gap`.
    - Toggle / prioritize architectural families (`conv` vs. `mlp`) using `spatial_autocorr`.
@@ -212,7 +215,9 @@ A key design principle is **soft priors over hard cutoffs**: heuristics should *
 
 ## 7. Multi-Modality & `MetaModelV2` Alignment
 
-Because [`MetaModelV2`](../metamodel/MetaModelV2.md) generalizes across **four architecture families** (`MLP`, `CNN`, `Transformer`, `RNN`), **five tensor layouts** (`flat`, `seq`, `spatial_1d`, `spatial_2d`, `spatial_3d`), and **supervised / generative / SSL regimes**, complexity profiling should avoid per-modality silos by splitting into two layers:
+> **Note:** `MetaModelV2` is a proposed future model family and does not exist in the codebase; the modality/task adapters below are implemented in `complexity.py`, while the `MetaModelV2` columns and §7.3 describe intended future integration.
+
+Because `MetaModelV2` (proposed) would generalize across **four architecture families** (`MLP`, `CNN`, `Transformer`, `RNN`), **five tensor layouts** (`flat`, `seq`, `spatial_1d`, `spatial_2d`, `spatial_3d`), and **supervised / generative / SSL regimes**, complexity profiling should avoid per-modality silos by splitting into two layers:
 
 1. **Universal Core (Modality-Agnostic):** Runs Axes 1–3 (intrinsic dimensionality, separability gap, neighborhood overlap) on a flat metric matrix $Z \in \mathbb{R}^{N \times D}$.
 2. **Modality & Task Adapter Registries:** Mirroring `MetaModelV2`'s registry pattern, adapters dispatch on layout + dtype + target type to (a) project raw samples into $Z$ and (b) compute 2–4 cheap modality-specific structural probes stored in `modality_probes`.
@@ -258,7 +263,7 @@ To respect `MetaModelV2`'s strict standalone packaging boundary, **`MetaModelV2`
 
 ## 8. Open Questions & Future Expansion
 
-- **Pre-embedded / Feature-Space Complexity:** For high-resolution images (e.g., ImageNet-scale) or text/sequence tasks, pixel-space distances degrade due to the curse of dimensionality. Should `compute_complexity` accept an optional `encoder: Callable[[Tensor], Tensor] | None = None` (e.g., random projections, scattering transform, or frozen pretrained backbone)?
+- **Pre-embedded / Feature-Space Complexity:** *(Resolved)* For high-resolution images or text/sequence tasks, pixel-space distances degrade due to the curse of dimensionality; `compute_complexity` now accepts an optional `encoder: Callable[[Tensor], Tensor] | None = None` (e.g., random projections, scattering transform, or frozen pretrained backbone).
 - **Composite Score Calibration:** How should the scalar `composite_score` weight the four axes — or should it remain secondary to the structured profile?
 - **Modularity-Specific Complexity:** Can we measure *decomposability* directly on the dataset (e.g., block-diagonal structure in feature covariance or mutual information between input subspaces and label subsets) to predict whether a task will naturally induce **functional modularity** in Atlas?
 - **Empirical Validation Plan:**

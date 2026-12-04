@@ -49,9 +49,9 @@ TemplateBase
 | Class | File | Base | `dataset_name` | `input_data_shape` | `output_data_shape` | `nas_min_acc` |
 | :--- | :--- | :--- | :--- | :---: | :---: | :---: |
 | `TemplateMnistFC` | `template_mnist.py` | `TemplateFC` | `'mnist'` | `784` | `10` | `0.95` |
-| `TemplateMnistCNN` | `template_mnist.py` | `TemplateCNN` | `'mnist'` | `28` | `10` | `0.95` |
+| `TemplateMnistCNN` | `template_mnist.py` | `TemplateCNN` | `'mnist'` | `1` (channels) | `10` | `0.95` |
 | `TemplateFMnistFC` | `template_fmnist.py` | `TemplateFC` | `'fashion_mnist'` | `784` | `10` | `0.85` |
-| `TemplateFMnistCNN` | `template_fmnist.py` | `TemplateCNN` | `'fashion_mnist'` | `28` | `10` | `0.85` |
+| `TemplateFMnistCNN` | `template_fmnist.py` | `TemplateCNN` | `'fashion_mnist'` | `1` (channels) | `10` | `0.85` |
 | `TemplateCovertype` | `template_covertype.py` | `TemplateFC` | `'covertype'` | `54` | `7` | `0.70` |
 | `TemplateHiggs` | `template_higgs.py` | `TemplateFC` | `'higgs'` | `28` | `2` | `0.70` |
 
@@ -59,8 +59,8 @@ TemplateBase
 
 - **`TemplateAtlasV2`**: Ax 1.3+ search space mirroring V2 `LayerSpaceConfig` (geometry, scoring, reducer, weighting, contrast, loss weights, SIGReg/VICReg knobs) plus Phase 2 HPO extensions (`modular_space_dim_rule`, `modular_space_project_sphere`, `modular_space_lr_schedule`, `modular_space_early_stop`).
 - **`TemplateSotaAddMul(TemplateAtlasV2)`**: `dataset_name='csordas:add_mul'`, `model_arch='csordas:mlp'`, `modular_space_reducer='linear'`, `nas_objective='atlas_selectivity, -atlas_unit_sparsity'`.
-- **`TemplateSotaCVR(TemplateAtlasV2)`**: `dataset_name='lepori:cvr'`, `model_arch='lepori:cvr_resnet50'`, `modular_space_reducer` choice in `['conv_l2', 'conv_locality', 'conv_max']`, `nas_objective='atlas_selectivity, -atlas_unit_sparsity'`.
-- **`TemplateSotaSynEval(TemplateAtlasV2)`**: `dataset_name='lepori:syneval'`, `model_arch='lepori:syneval_bert'`, `modular_space_reducer` choice in `['seq_cls', 'seq_mean', 'seq_max', 'seq_energy']`, `nas_objective='atlas_selectivity, -atlas_unit_sparsity'`.
+- **`TemplateSotaCVR(TemplateAtlasV2)`**: `task` ∈ `('inside_contact', 'inside_count', 'contact_count')` (default `inside_contact`) → `dataset_name=f'lepori:cvr_{task}'`, `model_arch='lepori:cvr_resnet50'`, `modular_space_reducer` choice in `['conv_l2', 'conv_locality', 'conv_max']`, `nas_objective='atlas_selectivity, -atlas_unit_sparsity'`.
+- **`TemplateSotaSynEval(TemplateAtlasV2)`**: `task` ∈ `('sv_singular', 'sv_plural', 'pro_ant_singular', 'pro_ant_plural')` (default `sv_singular`) → `dataset_name=f'lepori:syneval_{task}'`, `model_arch='lepori:syneval_bert'`, `modular_space_reducer` choice in `['seq_cls', 'seq_mean', 'seq_max', 'seq_energy']`, `nas_objective='atlas_selectivity, -atlas_unit_sparsity'`.
 
 ### 4. `TemplateFactory` & `TemplateVariantFactory` (`template_factory.py`)
 

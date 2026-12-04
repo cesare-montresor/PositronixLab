@@ -20,6 +20,9 @@ with ModelProbe(
     mode="fx",
     tap_transform=make_2d_reducer,  # fuses 4D/3D spatial/token mean pooling onto the tap branch
     backpressure=BoundedPolicy(max_queue=64, overflow="drop_oldest"),
+    leaf_only=True,                # only tap leaf modules (default)
+    warn_on_fallback=True,         # RuntimeWarning if FX tracing falls back to async_hook
+    clone_on_untraced_hook=True,   # async_hook without map(): clone every tapped activation
 ) as probe:
     # Optional: trace dataflow DAG & detect in-place ops
     graph = probe.map(sample_input=x)
@@ -43,7 +46,7 @@ with ModelProbe(
 torch.save(model.state_dict(), "model.pt")
 ```
 
-> **Tip:** Pass `return_activations=True` to `probe.wrap(return_activations=True)` if you also want `y, activations_dict = tapped_model(x)` returned directly.
+> **Tip:** Pass `probe.wrap(return_activations=True)` if you also want `y, activations_dict = tapped_model(x)` returned directly. This works in `mode="fx"`, in `mode="async_hook"`, and after an FX → `async_hook` fallback (the hook path returns a small wrapper module rather than `model`).
 
 ### Customizing Side-Taps with `tap_transform` (Domain-Agnostic)
 
@@ -122,6 +125,8 @@ with ModelProbe(model, mode="blocking", target_layers=["head"]) as probe:
 | `BoundedPolicy(max_queue=64, overflow="block")` | Lossless backpressure | Large-dataset offline activation caching |
 | `ExternalPacingPolicy(high_watermark=64, low_watermark=16)` | Never stalls mid-forward; throttles on `probe.pace()` | Compiled training loops & `parallelazy` IPC pacing |
 
+> **Note:** `backpressure=None` (the default) means `BoundedPolicy(max_queue=64, overflow="drop_oldest")`, which is **lossy**: pass `UnboundedPolicy()` or `overflow="block"` when every frame must be delivered.
+
 ---
 
 ## 5. Standalone Topology Inspection & Cytoscape Export
@@ -137,7 +142,7 @@ graph = topo.map(sample_input=x)
 
 print("Nodes:", [(n.name, n.depth, n.has_inplace_consumer) for n in graph.nodes.values()])
 print("DAG Edges:", [(e.source, e.target) for e in graph.edges])
-cyto_elements = GraphFormatter.to_cytoscape(graph)
+cyto_elements = GraphFormatter.to_cytoscape(graph)["elements"]  # returns {"elements": [...]}
 ```
 
 ---

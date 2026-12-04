@@ -429,7 +429,7 @@ class TestWidgetsAndFigures:
 
 
 # ---------------------------------------------------------------------------
-# Strict xfail tests documenting confirmed bugs in library source code
+# Regression tests for previously confirmed (now fixed) library bugs
 # ---------------------------------------------------------------------------
 
 

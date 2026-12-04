@@ -2,46 +2,13 @@
 
 from __future__ import annotations
 
-import sys
-import types
-from dataclasses import dataclass
-
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
 from positronixlab.modularobserver.modelmapper import GraphFormatter, ModelMapper
+from positronixlab.modularobserver.modularobserver import ModularObserver
 from positronixlab.spacemath.common import is_layer
-
-
-def _ensure_parallelazy_stub() -> None:
-    """Fallback stub if `parallelazy` is not importable in the current environment."""
-    try:
-        import parallelazy  # noqa: F401
-        from parallelazy.plugin_data import ManagerOptions  # noqa: F401
-        return
-    except ImportError:
-        pass
-
-    @dataclass
-    class _StubManagerOptions:
-        work_dir: str | None = None
-        log_dir: str | None = None
-        display_logs: bool = True
-        write_logs: bool = True
-
-    pkg = types.ModuleType("parallelazy")
-    pkg.PluginManager = object  # type: ignore[attr-defined]
-    pkg.is_debugpy_attached = lambda: False  # type: ignore[attr-defined]
-    plugin_data = types.ModuleType("parallelazy.plugin_data")
-    plugin_data.ManagerOptions = _StubManagerOptions  # type: ignore[attr-defined]
-    pkg.plugin_data = plugin_data  # type: ignore[attr-defined]
-    sys.modules["parallelazy"] = pkg
-    sys.modules["parallelazy.plugin_data"] = plugin_data
-
-
-_ensure_parallelazy_stub()
-from positronixlab.modularobserver.modularobserver import ModularObserver  # noqa: E402
 
 
 class DemoNet(nn.Module):

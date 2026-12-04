@@ -1,6 +1,6 @@
 """
 Unit tests for ModularClusterKmeansStream and StreamingClusterTracker, plus
-strict xfail regression tests documenting confirmed bugs in modularcluster.
+regression tests for previously confirmed (now fixed) bugs in modularcluster.
 """
 
 import numpy as np
@@ -183,7 +183,7 @@ class TestStreamingClusterTracker:
 
 
 class TestKnownBugsXfail:
-    """Strict xfail tests pinning confirmed defects documented in analysis.md."""
+    """Regression tests for previously confirmed (now fixed) defects."""
 
     def test_b1_kmeans_labels_dtype_is_int64(self):
         x = _make_clustered_data(n_per_cluster=20, dim=8, seed=20)

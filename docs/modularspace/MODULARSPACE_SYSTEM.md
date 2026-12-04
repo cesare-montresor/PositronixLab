@@ -6,7 +6,7 @@
 
 `LayerSpace` and `ModularSpace` **never** backpropagate into the observed neural network:
 1. Raw forward activations are converted to detached `[-1, 1]` unit scores (active `>= 0`, inactive `< 0`).
-2. Each layer owns its own `positions: Tensor[num_cus, modular_space_size]` (`requires_grad=True`), its own `torch.optim.Adam` optimizer, and an optional running `stats: Tensor[num_cus, 4]` buffer (`[count_on, count_off, sum_score_on, sum_score_off]`).
+2. Each layer owns its own `positions: Tensor[num_cus, modular_space_size]` (`requires_grad=True`), its own `torch.optim.Adam` optimizer, and an optional running `stats: Tensor[num_cus, 4]` buffer (`[count_on, count_off, sum_pos_scores, sum_neg_mag]`: on/off counts, sum of positive scores above the threshold, and sum of negative score magnitudes below the threshold; see `spacemath/weighting.py:stats_update_`).
 3. Contrastive + regularization losses optimize only `positions`.
 
 ## Package Layout
@@ -26,7 +26,7 @@ positronixlab/modularspace/
 # Companion top-level directories:
 # docs/modularspace/       # System/usage docs + design notes (layerloss.md, cluster_identity_tracking.md)
 # tests/modularspace/      # Unit tests for LayerSpace, SpaceStep, config/presets, ModularSpace, ClusterTracker
-# examples/modularspace/   # Runnable CPU examples & Dash demos
+# examples/modularspace/   # Runnable CPU examples & Dash demos (minimal ClusterTracker: example_clustertracker_minimal.py)
 ```
 
 ## Components

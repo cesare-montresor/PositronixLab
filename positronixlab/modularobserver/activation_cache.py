@@ -15,7 +15,6 @@ from urllib.parse import quote
 import torch
 from torch import nn
 
-from positronixlab.baselines.base import get_maskable_layer_names
 from positronixlab.modelprobe import (
     ModelProbe,
     ProbeNode,
@@ -23,7 +22,6 @@ from positronixlab.modelprobe import (
     per_node_transform,
 )
 from positronixlab.spacemath.scoring import activations_to_scores
-from positronixlab.tasks.discoverer import unpack_batch
 
 logger = logging.getLogger(__name__)
 
@@ -165,6 +163,11 @@ class ActivationCache:
         extra_metadata: dict[str, Any] | None = None,
     ) -> tuple[dict[str, Any], dict[str, torch.Tensor]]:
         """Run a single forward pass over ``dataloader``, persist cache atomically, and return it."""
+        # Deferred: baselines/tasks import this module (via tasks.atlas_discoverer), so a
+        # top-level import would be circular when modularobserver is imported first.
+        from positronixlab.baselines.base import get_maskable_layer_names
+        from positronixlab.tasks.discoverer import unpack_batch
+
         t0 = time.monotonic()
         was_training = model.training
         model.eval()

@@ -11,43 +11,12 @@ Demonstrates:
 
 from __future__ import annotations
 
-import sys
 import types
-from dataclasses import dataclass
 
 import torch
 from torch.utils.data import TensorDataset, random_split
 
-
-def _ensure_parallelazy_stub() -> None:
-    """Allow running this example offline even if `parallelazy` is unavailable."""
-    try:
-        import parallelazy  # noqa: F401
-        from parallelazy.plugin_data import ManagerOptions  # noqa: F401
-        return
-    except ImportError:
-        pass
-
-    @dataclass
-    class _StubManagerOptions:
-        work_dir: str | None = None
-        log_dir: str | None = None
-        display_logs: bool = True
-        write_logs: bool = True
-
-    pkg = types.ModuleType("parallelazy")
-    pkg.PluginManager = object  # type: ignore[attr-defined]
-    pkg.is_debugpy_attached = lambda: False  # type: ignore[attr-defined]
-    plugin_data = types.ModuleType("parallelazy.plugin_data")
-    plugin_data.ManagerOptions = _StubManagerOptions  # type: ignore[attr-defined]
-    pkg.plugin_data = plugin_data  # type: ignore[attr-defined]
-    sys.modules["parallelazy"] = pkg
-    sys.modules["parallelazy.plugin_data"] = plugin_data
-
-
-_ensure_parallelazy_stub()
-
-from positronixlab.dataprovider import (  # noqa: E402
+from positronixlab.dataprovider import (
     DataConfig,
     DataProvider,
     DataProviderFactory,

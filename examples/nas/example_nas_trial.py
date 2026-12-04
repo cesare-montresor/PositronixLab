@@ -5,7 +5,7 @@ Runs a fast, self-contained multi-objective NAS dry-run in a temporary directory
 using a lightweight mock `eval_fn` (no GPU or dataset download required).
 
 Run:
-    .venv/bin/python positronixlab/nas/examples/example_nas_trial.py
+    .venv/bin/python examples/nas/example_nas_trial.py
 """
 
 from __future__ import annotations

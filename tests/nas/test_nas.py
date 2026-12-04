@@ -593,7 +593,7 @@ def test_experiment_solo_oom_no_retries(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# Confirmed bug regression tests (xfail strict=True until library is fixed)
+# Regression tests for previously confirmed (now fixed) bugs
 # ---------------------------------------------------------------------------
 
 

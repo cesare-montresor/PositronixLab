@@ -52,6 +52,26 @@ positions, clusters = atlas.fit_atlas(model, dp.train, target_layers=target_laye
 masks = atlas.attribute_from_clusters(model, clusters, subtask_loaders, top_cluster_fraction=0.4)
 ```
 
+### Retention Calibration & Seed Stability
+
+Pick, per subtask, the sparsest cluster fraction that keeps retained accuracy within a target ratio of the unmasked model (the output layer is stripped by default), then measure seed-to-seed stability:
+
+```python
+from positronixlab.tasks import pairwise_mask_stability_iou
+
+calibrated, chosen_fractions = atlas.calibrate_masks_for_retention(
+    model,
+    clusters,
+    raw_masks=masks,
+    subtask_dataloaders=subtask_loaders,  # must be re-iterable
+    eval_fn=default_eval_accuracy,
+    target_retention_ratio=0.9,
+)
+
+# masks_per_seed: one {subtask: SubnetworkMask} dict per seed
+stability = pairwise_mask_stability_iou([masks_seed0, masks_seed1, masks_seed2])
+```
+
 ---
 
 ## 2. Manipulating & Comparing `SubnetworkMask`s
@@ -162,8 +182,7 @@ from positronixlab.tasks.compositionality.atlas_check import AtlasCheck
 atlas = AtlasCheck(config=PipelineConfigV1(), model=model, dataprovider=dp, clusters=clusters)
 atlas.run()
 scores = atlas.modularity_score(kld_target="y")
-raw_masks = atlas.extract_weightmasks(threshold=0.05)
-atlas.observer.on_forward_layer(None)  # detach observer hooks
+raw_masks = atlas.extract_weightmasks(threshold=0.05)  # hooks are detached by run()
 ```
 
 ---
@@ -174,7 +193,7 @@ atlas.observer.on_forward_layer(None)  # detach observer hooks
 # Head-to-head Atlas vs SOTA CPU benchmark
 .venv/bin/python examples/tasks/example_atlas_vs_sota.py
 
-# ModularityBenchmark comparison example
+# ModelLoader + discoverers + MaskApplier + set algebra walkthrough
 .venv/bin/python examples/tasks/example_sota_benchmark.py
 
 # Earlier compositionality prototype example

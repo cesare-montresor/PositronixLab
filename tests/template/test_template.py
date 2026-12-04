@@ -239,9 +239,9 @@ class TestConcreteTemplates:
         "key,expected_cls,expected_model_type,expected_in,expected_out",
         [
             ("mnist_fc", TemplateMnistFC, "fc", 784, 10),
-            ("mnist_cnn", TemplateMnistCNN, "cnn", 28, 10),
+            ("mnist_cnn", TemplateMnistCNN, "cnn", 1, 10),
             ("fmnist_fc", TemplateFMnistFC, "fc", 784, 10),
-            ("fmnist_cnn", TemplateFMnistCNN, "cnn", 28, 10),
+            ("fmnist_cnn", TemplateFMnistCNN, "cnn", 1, 10),
             ("covertype", TemplateCovertype, "fc", 54, 7),
             ("higgs", TemplateHiggs, "fc", 28, 2),
         ],

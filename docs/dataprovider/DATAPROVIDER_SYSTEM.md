@@ -95,6 +95,7 @@ Supports `to_dict()`, `from_dict()`, `with_updates()`, `signature()`, and JSON/Y
   - Lazy `.train` (shuffled when `shuffle_train=True`), `.val`, `.test` properties, plus `get_loader(split, ...)`, `set_epoch(epoch)`, and cached `complexity(...)`.
   - Optional `self.criterion: Optional[nn.Module] = None`.
 - **`SubtaskSplit`** & **`CompositionalDataProvider(DataProvider, register=False)`**:
+  - Overrides defaults to `batch_size=64`, `num_workers=0` (`None` is coerced to `0`).
   - Multi-subtask contract exposing `subtasks`, `list_subtasks()`, `get_subtask(name)`, `eval_matrix_spec()`, `base_split`, `{train,val,test}_loader()`, and `subtask_complexities(...)`.
 
 ### `DataProviderFactory` (`positronixlab/dataprovider/dataprovider_factory.py`)
@@ -139,7 +140,7 @@ All 16 concrete providers and their dataset classes are lazily exported from `po
 | `'deepmind_math'`, `'csordas:deepmind_math'` | `MathDataProvider` | `(160,)` | 99 (char vocab) | `(0.7, 0.3)` + eval | HF `cesare-montresor/DeepMind-Mathematics-Dataset` auto-download → `<root>/math/{raw,cache}/` (or legacy `<root>/math/{train,test}.pt`; `CompositionalDataProvider`) |
 | `'addmul'`, `'csordas:add_mul'` | `AddMulDataProvider` | Compositional | Task-dep. | `(0.7, 0.3)` + test | Synthetic Add/Mul arithmetic (`CompositionalDataProvider`) |
 | `'tuple_arithmetic'`, `'csordas:tuple_arithmetic'` | `TupleArithmeticDataProvider` | Compositional | Task-dep. | `(0.7, 0.3)` + test | Synthetic tuple arithmetic (`CompositionalDataProvider`) |
-| `'cvr_odd_one_out'`, `'lepori:cvr_*'` | `CVROddOneOutDataProvider` | `(4, 3, H, W)` | 4 | Compositional | Procedural CVR Odd-One-Out (`inside_contact`, `inside_count`, `contact_count`) |
+| `'cvr_odd_one_out'`, `'lepori:cvr_{inside_contact,inside_count,contact_count}'` | `CVROddOneOutDataProvider` | `(4, 3, H, W)` | 4 | Compositional | Procedural CVR Odd-One-Out (`inside_contact`, `inside_count`, `contact_count`) |
 | `'cvr_simclr'`, `'lepori:cvr_simclr'` | `CVRSimCLRDataProvider` (`cvr_simclr_dataprovider.py`) | `(n_views, 2, 3, H, W)` | 3 (base tasks) | Train / Val | Lepori CVR SimCLR self-supervised contrastive pretraining (tasks 103, 109, 115; `SimCLRLoss`) |
 | `'syneval_odd_one_out'`, `'lepori:syneval_*'` | `SynevalOddOneOutDataProvider` | `(2, 4, max_len)` | 4 | Compositional | SynEval Odd-One-Out (`sv_{singular,plural}`, `pro_ant_{singular,plural}`) |
 

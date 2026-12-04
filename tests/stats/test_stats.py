@@ -1,7 +1,7 @@
 """Unit tests for positronixlab.stats.
 
 Covers common, filter, reducer, processor, and stream.
-Confirmed library defects are pinned with @pytest.mark.xfail(strict=True).
+Previously confirmed library defects are kept as regression tests.
 """
 
 import subprocess

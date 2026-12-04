@@ -1,6 +1,6 @@
-# ModularCluster: Adaptive K-Means Clustering with Pub/Sub
+# ModularCluster: Adaptive K-Means Clustering
 
-A flexible, adaptive K-means clustering system supporting both synchronous and asynchronous (plugin-based) operation with multiple distance metrics.
+A flexible, adaptive K-means clustering library (batch and streaming) with multiple distance metrics.
 
 ## Quick Start
 
@@ -21,44 +21,16 @@ print(f"Optimal K: {kmeans.best_k}")
 print(f"Quality: {kmeans.best_score:.4f}")
 ```
 
-### Asynchronous Clustering with Pub/Sub
+### Asynchronous / Plugin-Based Clustering
 
-```python
-from positronixlab.modularcluster.modularcluster_plugin import PluginModularCluster
-from positronixlab.plugin.plugin import PluginManager
-
-manager = PluginManager()
-plugin = PluginModularCluster(metric='cosine')
-manager.register_plugin(plugin, name="cluster")
-
-# Publish embeddings
-embeddings = torch.randn(500, 64)
-manager.publish_to_topic("cu_positions", embeddings)
-
-# Results arrive on "cu_labels" topic
-```
+The pub/sub plugin wrapper (formerly `PluginModularCluster`) moved to the sibling `../AtlasCompose` repo (built on `../parallelazy`); this package only provides the reusable engines. See [MODULARCLUSTER_USAGE.md](../../docs/modularcluster/MODULARCLUSTER_USAGE.md) (section "Integrating with `parallelazy` / `AtlasCompose`").
 
 ## Features
 
 - **Adaptive K Selection**: Automatically finds optimal number of clusters using silhouette score
 - **Multiple Metrics**: Euclidean and cosine (spherical) distance metrics
-- **Dual Operation Modes**: 
-  - Synchronous (`ModularClusterKmeans`) for direct use
-  - Asynchronous (`PluginModularCluster`) for plugin-based pipelines
+- **Batch and Streaming**: `ModularClusterKmeans` (batch), `ModularClusterKmeansStream` and `StreamingClusterTracker` (streaming)
 - **Efficient**: FAISS-accelerated KMeans with optional GPU support
-- **Zero-Copy Communication**: Uses shared memory for tensor transport
-
-## Architecture
-
-```
-ModularClusterKmeans
-    ↓ (async wrapper)
-PluginModularCluster (Plugin)
-    ↓ (subscribes to)
-"cu_positions" topic
-    ↓ (publishes to)
-"cu_labels" topic
-```
 
 ## Key Classes
 
@@ -77,42 +49,24 @@ Core synchronous clustering engine.
 - `labels` - Cluster assignments
 - `best_score` - Silhouette score
 
-### PluginModularCluster
-
-Asynchronous pub/sub wrapper.
-
-**Topics:**
-- Input: `"cu_positions"` (Tensor)
-- Output: `"cu_labels"` (Tensor)
-
-**Configuration:**
-All parameters from `ModularClusterKmeans`, plus:
-- `fatal_errors` - Whether to raise or log errors
-- `name` - Plugin name
-
 ## Testing
 
 Run the comprehensive test suite:
 
 ```bash
 # All tests
-pytest positronixlab/modularcluster/tests/ -v
+.venv/bin/pytest tests/modularcluster -v
 
-# Just synchronous tests
-pytest positronixlab/modularcluster/tests/test_kmeans.py -v
-
-# Just plugin tests
-pytest positronixlab/modularcluster/tests/test_kmeans_plugin.py -v
-
-# Specific test
-pytest positronixlab/modularcluster/tests/test_kmeans.py::TestModularClusterKmeans::test_euclidean_kmeans_basic -v
+# Batch K-Means / streaming tests
+.venv/bin/pytest tests/modularcluster/test_kmeans.py -v
+.venv/bin/pytest tests/modularcluster/test_streaming_kmeans.py -v
 ```
 
 ## Documentation
 
-- [System Architecture](docs/MODULARCLUSTER_SYSTEM.md) - Overview, architecture, and detailed guide
-- [API Reference](docs/MODULARCLUSTER_API.md) - Complete API documentation
-- [Usage Guide](docs/MODULARCLUSTER_USAGE.md) - Practical examples and patterns
+- [System Architecture](../../docs/modularcluster/MODULARCLUSTER_SYSTEM.md) - Overview, architecture, and detailed guide
+- [API Reference](../../docs/modularcluster/MODULARCLUSTER_API.md) - Complete API documentation
+- [Usage Guide](../../docs/modularcluster/MODULARCLUSTER_USAGE.md) - Practical examples and patterns
 
 ## Common Usage Patterns
 
@@ -181,16 +135,12 @@ pip install torch faiss-cpu scikit-learn
 ```
 positronixlab/modularcluster/
 ├── __init__.py
-├── modularcluster_kmeans.py      # Core synchronous clustering
-├── modularcluster_plugin.py       # Asynchronous plugin wrapper
-├── tests/
-│   ├── test_kmeans.py           # 12 tests for synchronous API
-│   └── test_kmeans_plugin.py     # 14 tests for plugin API
-└── docs/
-    ├── MODULARCLUSTER_SYSTEM.md  # System overview and architecture
-    ├── MODULARCLUSTER_API.md     # Complete API reference
-    └── MODULARCLUSTER_USAGE.md   # Practical examples and recipes
+├── modularcluster_kmeans.py         # Core batch clustering (ModularClusterKmeans)
+├── modularcluster_kmeans_stream.py  # Streaming K-Means (ModularClusterKmeansStream)
+└── streaming_cluster_tracker.py     # StreamingClusterTracker
 ```
+
+Tests live in `tests/modularcluster/`; docs in `docs/modularcluster/`.
 
 ## Troubleshooting
 
@@ -212,33 +162,15 @@ for k, score in sorted(kmeans.silhouette_scores.items()):
     print(f"K={k}: {score:.4f}")
 ```
 
-### Plugin Not Receiving Data
-
-**Checklist**:
-1. ✓ Plugin registered with manager
-2. ✓ Topic names match: "cu_positions" and "cu_labels"
-3. ✓ Plugin started before publishing
-4. ✓ Data format is Tensor
-
 ## Examples
 
-See [MODULARCLUSTER_USAGE.md](docs/MODULARCLUSTER_USAGE.md) for:
-- Document embedding clustering
-- Real-time image feature clustering
-- Interactive model refinement
-- Multi-metric comparison
-- Save/load clustering models
-- Dimensionality-aware K selection
-- Confidence-based decision making
-- Adaptive batching
-- ML pipeline integration
-- Streaming clustering
+See [MODULARCLUSTER_USAGE.md](../../docs/modularcluster/MODULARCLUSTER_USAGE.md) for:
+- Basic adaptive K-Means and metric comparison
+- Warm-started sequential clustering (`ModularClusterKmeansStream`)
+- Full streaming pipeline (`StreamingClusterTracker`)
+- Integrating with `parallelazy` / `AtlasCompose`
 
 ## License
 
 Part of PositronixLab project.
 
-## Related Documentation
-
-- [Plugin System](../plugin/docs/PLUGIN_SYSTEM.md) - Pub/Sub architecture
-- [Common Utils](../common/) - Utility functions

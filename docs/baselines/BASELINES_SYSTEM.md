@@ -50,7 +50,7 @@ It is intentionally decoupled from `positronixlab.pipeline` and `parallelazy` so
 
 ## Core Contract (`base.py`)
 
-- **`MASKABLE_LAYER_TYPES`**: `(nn.Linear, nn.Conv2d, nn.Conv1d, nn.Conv3d)` (dynamically appends HuggingFace `Conv1D` when `transformers` is installed).
+- **`MASKABLE_LAYER_TYPES`**: fixed tuple `(nn.Linear, nn.Conv2d, nn.Conv1d, nn.Conv3d)`. HuggingFace `Conv1D` is added only by the private `_get_maskable_types()` (used as the default by `get_maskable_layer_names`) when `transformers` is installed.
 - **`get_maskable_layer_names(model, include_types=None, exclude_patterns=()) -> List[str]`**: Canonical dotted layer names eligible for masking.
 - **`SOTAModelSpec`** / **`SOTADatasetSpec`**: Frozen dataclasses storing registry metadata (`arch`/`name`, `source`, `task_type`, `builder`, `description`, `default_exclude_patterns`).
 - **`SOTAModel(nn.Module)`**:
@@ -104,7 +104,7 @@ It is intentionally decoupled from `positronixlab.pipeline` and `parallelazy` so
 
 ### Csordás et al. (`csordas/`)
 - **Models**: `CsordasFeedforwardModel`, `CsordasConvModel`, `CsordasLSTMModel`, `CsordasResNet110`, `CsordasTransformerEncDec`.
-- **Datasets**: Thin wrappers over `positronixlab.dataprovider` (`TupleArithmeticDataProvider`, `AddMulDataProvider`, `ClassRemovalDataProvider`) configured with Csordás single-head defaults (`n_digits=1`, `target_mode="integer"`).
+- **Datasets** (`csordas/datasets.py`): `TupleArithmeticDataset`/`DataProvider` and `AddMulDataset`/`DataProvider` are thin wrappers over `positronixlab.dataprovider` with Csordás single-head defaults (`n_digits=1`, `target_mode="integer"`); `target_mode` comes **after** `seed` in their signatures, so pass it by keyword. Also re-exports `ClassRemovalDataProvider`, `MathDataProvider`/`MathDataset`/`MathVocab`, the losses (`AddMulLoss`, `TupleArithmeticLoss`, `MathSeq2SeqLoss`), accuracy helpers (`addmul_exact_accuracy`, `tuple_arithmetic_accuracy`, `math_exact_accuracy`, `math_token_accuracy`), the paper-config factories (`addmul`, `tuple_arithmetic`, `cifar10_class_removal`, `permuted_mnist`, `scan`, `deepmind_math`), `PAPER_CONFIGS`, and `CSORDAS_DM_MATH_PAPER_TASKS`.
 - **`GradNormTracker(ema_decay=0.9, eps=1e-8)`**: Maintains per-layer EMAs of task-loss gradient L2 norms (`update()`, `scales()`) to balance sparsity penalties across layers.
 - **`CsordasGumbelDiscoverer(mask_loss_weight=1e-4, lr=1e-2, epochs=10, init_logit=2.0, tau=1.0, loss_fn=None, *, seed=None, balance_grad_norm=False, grad_norm_ema=0.9, n_mask_samples=1, use_amp=False, use_compile=False, early_stop_patience=0, early_stop_tol=1e-3)`**: Uses PyTorch 2.x `torch.nn.utils.parametrize` on a `copy.deepcopy(model)` (zero mutation of caller's model), exact Gumbel-Sigmoid STE, and linear logit sparsity penalty `(mask_loss_weight / B) * sum(logits)` (optionally balanced via `GradNormTracker` when `balance_grad_norm=True`). Records run telemetry (`epochs_run`, `final_task_loss`, `duration_sec`, `discovery_duration_sec`, `peak_rss_mb`, `peak_vram_mb`, `grad_norm_ema`, etc.) in `self.last_stats` and emits `SubnetworkMask(granularity="weight")`.
 

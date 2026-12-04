@@ -11,7 +11,8 @@ is designed to run in the consumer/main loop — **never** in the receive thread
 
 > **Note:** The concrete `StatsPlugin` wrapper moved to the sibling application
 > repo `../AtlasCompose`. `positronixlab/stats` provides the reusable, plugin-agnostic
-> building blocks (`common`, `filter`, `reducer`, `processor`, `stream`).
+> building blocks (`common`, `filter`, `reducer`, `processor`, `stream`) plus
+> paired/summary statistics for experiment reports (`hypothesis`).
 
 ## Architecture
 
@@ -31,12 +32,13 @@ msg ──► extractor ──► [(key, value)] ──► _as_tensor() ──�
 
 | File | Contents |
 |---|---|
-| `positronixlab/stats/__init__.py` | Re-exports all 13 public symbols (`PROCESSORS`, `REDUCERS`, `DisplacementFilter`, `DisplacementReducer`, `EmaReducer`, `LastReducer`, `MeanReducer`, `OverallProcessor`, `Processor`, `Reducer`, `Stream`, `UmapProcessor`, `WindowReducer`) |
+| `positronixlab/stats/__init__.py` | Exports 17 public symbols: the 13 streaming symbols (`PROCESSORS`, `REDUCERS`, `DisplacementFilter`, `DisplacementReducer`, `EmaReducer`, `LastReducer`, `MeanReducer`, `OverallProcessor`, `Processor`, `Reducer`, `Stream`, `UmapProcessor`, `WindowReducer`) are **lazy** (PEP 562 `__getattr__`, so `import positronixlab.stats` does not load the processor/UMAP backends); the 4 `hypothesis` functions are eager |
 | `positronixlab/stats/common.py` | Tensor/numpy conversion helpers (`_as_tensor`, `_to_np`) |
 | `positronixlab/stats/filter.py` | `DisplacementFilter`: standalone spatial displacement gate |
 | `positronixlab/stats/reducer.py` | `Reducer` ABC + `Last/Ema/Mean/Window/Displacement` reducers, `REDUCERS` registry |
 | `positronixlab/stats/processor.py` | `Processor` ABC + `UmapProcessor`, `OverallProcessor`, `PROCESSORS` registry |
 | `positronixlab/stats/stream.py` | `Stream`: per-stream config, `ingest`/`due`/`drain`, `merge_streams` |
+| `positronixlab/stats/hypothesis.py` | Paired/summary statistics: `mean_std_ci95`, `paired_ttest_p`, `paired_cohens_d`, `pearson_r` |
 
 ---
 
@@ -216,3 +218,17 @@ Deep-copies `streams` and applies per-stream overrides from `user`:
   - If the kind changed and no new `*_args` is given → drops stale `*_args`.
   - If the kind did **not** change and `*_args` is given → merges `{**base[args], **ov[args]}` one level deep.
 - Remaining keys are updated via `base.update(ov)`.
+
+---
+
+## `hypothesis.py`
+
+Pure-Python (stdlib `statistics`/`math`) helpers for comparing per-seed experiment results. Paired functions raise `ValueError` on unequal-length inputs.
+
+| Function | Returns | Notes |
+|---|---|---|
+| `mean_std_ci95(vals)` | `(mean, std, half_width_95ci)` | `(None, 0.0, 0.0)` if empty; `std = ci = 0.0` if `n == 1`. Exact two-sided Student-t critical values for `2 <= n <= 10`, `1.96` above. |
+| `paired_ttest_p(xs, ys)` | `float \| None` | Two-sided paired t-test. `None` if `n < 2`; zero-variance differences give `1.0` (all zero) or `0.0` (non-zero constant). Uses `scipy.stats.t`; falls back to the normal approximation only if SciPy is not importable. |
+| `paired_cohens_d(xs, ys)` | `float \| None` | `mean(x - y) / std(x - y)`. `None` if `n < 2` or differences are a non-zero constant; `0.0` if all differences are zero. |
+| `pearson_r(xs, ys)` | `float \| None` | `None` if `n < 3` or either sequence has zero variance. |
+

@@ -8,46 +8,15 @@ Demonstrates:
 - Running standalone evaluation with `DeeplearningEval` and `inference()`
 
 Run:
-    .venv/bin/python positronixlab/deeplearning/examples/example_deeplearning_train.py
+    .venv/bin/python examples/deeplearning/example_deeplearning_train.py
 """
 
-import sys
-import types
 from dataclasses import dataclass
 from types import SimpleNamespace
 
 import torch
 from torch import nn
 from torch.utils.data import DataLoader, TensorDataset
-
-
-def _ensure_parallelazy_if_missing() -> None:
-    """Allow running this standalone CPU example even when `parallelazy` is not accessible."""
-    try:
-        import parallelazy  # noqa: F401
-        from parallelazy.plugin_data import ManagerOptions  # noqa: F401
-        return
-    except ImportError:
-        pass
-
-    @dataclass
-    class _StubManagerOptions:
-        work_dir: str | None = None
-        log_dir: str | None = None
-        display_logs: bool = True
-        write_logs: bool = True
-
-    pkg = types.ModuleType("parallelazy")
-    pkg.PluginManager = object
-    pkg.is_debugpy_attached = lambda: False
-    plugin_data = types.ModuleType("parallelazy.plugin_data")
-    plugin_data.ManagerOptions = _StubManagerOptions
-    pkg.plugin_data = plugin_data
-    sys.modules["parallelazy"] = pkg
-    sys.modules["parallelazy.plugin_data"] = plugin_data
-
-
-_ensure_parallelazy_if_missing()
 
 from positronixlab.deeplearning import DeeplearningEval, DeeplearningTrain, TrainConfig
 

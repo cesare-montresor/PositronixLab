@@ -55,15 +55,15 @@ Downstream evaluation suite for discovering, manipulating, applying, and benchma
 
 | File | Contents |
 |---|---|
-| `positronixlab/tasks/__init__.py` | Exports all 20 top-level unified contract symbols |
+| `positronixlab/tasks/__init__.py` | Exports the unified contract symbols (`__all__`; `Granularity`/`BiasMode` stay in `masks.py`) |
 | `positronixlab/tasks/masks.py` | `Granularity`, `BiasMode`, `AblationMode`, `SubnetworkMask`, `MaskApplier` |
 | `positronixlab/tasks/discoverer.py` | `unpack_batch`, `SubnetworkDiscoverer` (ABC), `RandomMaskDiscoverer`, `UntrainedModelBaseline` |
-| `positronixlab/tasks/atlas_discoverer.py` | `AtlasDiscoverer` (decoupled `fit_atlas`, `discover`, `discover_subtasks`, `attribute_from_clusters`, `attribute_from_unit_energy`, `sweep_fractions`) |
-| `positronixlab/tasks/benchmarks.py` | `default_eval_accuracy`, `make_accuracy_fn`, `resolve_subtask_criterion`, `SubnetworkEvalResult`, `BenchmarkReport`, `ModularityBenchmark`, `CompositionalAblationBenchmark`, `compute_mask_sharing`, `evaluate_stability`, `evaluate_half_mask_control`, `compute_confusion_delta` |
+| `positronixlab/tasks/atlas_discoverer.py` | `AtlasDiscoverer` (decoupled `fit_atlas`, `discover`, `discover_subtasks`, `attribute_from_clusters`, `attribute_from_unit_energy`, `sweep_fractions`, `strip_output_layer`, `calibrate_masks_for_retention`) |
+| `positronixlab/tasks/benchmarks.py` | `default_eval_accuracy`, `make_accuracy_fn`, `resolve_subtask_criterion`, `SubnetworkEvalResult`, `BenchmarkReport`, `ModularityBenchmark`, `CompositionalAblationBenchmark`, `compute_mask_sharing`, `evaluate_stability`, `pairwise_mask_stability_iou`, `evaluate_half_mask_control`, `compute_confusion_delta` |
 | `positronixlab/tasks/benchmark_cli.py` | CLI runner (`python -m positronixlab.tasks.benchmark_cli`, `build_arg_parser`, `run_benchmark_cli`) |
 | `positronixlab/tasks/compositionality/` | Earlier prototype: `atlas_check.py`, `weightmask_check.py`, `compositionality.py` |
 | `examples/tasks/example_atlas_vs_sota.py` | Head-to-head Atlas vs Csordás vs NeuroSurgeon CPU benchmark |
-| `examples/tasks/example_sota_benchmark.py` | `ModularityBenchmark` multi-method comparison example |
+| `examples/tasks/example_sota_benchmark.py` | `ModelLoader` + discoverers + `MaskApplier` + mask set algebra walkthrough |
 | `examples/tasks/example_compositionality.py` | Synthetic CPU example for `compositionality/` |
 
 ---
@@ -94,11 +94,13 @@ Downstream evaluation suite for discovering, manipulating, applying, and benchma
     - `attribution_mode`: `"selectivity" | "contrastive" | "raw"`.
     - `energy_mode`: `"abs" | "relu"`.
     - `forward_fn`: optional custom `(model, batch, device) -> output` forward hook for non-standard batch layouts (dict batches are also unpacked automatically).
-    - Validates that dataloaders are re-iterable (raises `ValueError` on one-shot iterators/generators).
-  - `fit_atlas(model, dataloader, target_layers=None) -> (positions_by_layer, clusters_by_layer)`: Fits `LayerSpace` + `ModularClusterKmeans` using leak-free direct `register_forward_hook` hooks (supports 2D Linear, 3D Sequence, and 4D Conv2d activations); caches `last_positions` and `last_clusters`.
+    - Raises `ValueError` on one-shot iterators/generators when a loader must be iterated more than once (`atlas_epochs > 1`, or the reference loader in `"selectivity"` mode).
+  - `fit_atlas(model, dataloader, target_layers=None) -> (positions_by_layer, clusters_by_layer)`: Fits `LayerSpace` + `ModularClusterKmeans` on activations captured by a zero-mutation `ModelProbe` (`mode="fx"`, or `"async_hook"` when `forward_fn` is set; falls back to `async_hook` if FX tracing fails). Supports 2D Linear, 3D Sequence, and 4D Conv2d activations; caches `last_positions`, `last_clusters`, and the last epoch's unit energy, which `discover`/`discover_subtasks` reuse when passed the same loader object (saving one pass).
   - `discover(model, dataloader, target_layers=None, mask_name="atlas", **kwargs) -> SubnetworkMask`.
   - `discover_subtasks(model, reference_dataloader, subtask_dataloaders, target_layers=None) -> Dict[str, SubnetworkMask]`.
   - Decoupled attribution & sparsity sweeps: `attribute_from_clusters(...)`, `attribute_from_unit_energy(...)`, `sweep_fractions(clusters_by_layer, unit_energy, fractions, ...) -> List[SubnetworkMask]`.
+  - `strip_output_layer(model, masks) -> str | None` (static): removes the last maskable layer from every mask (and its `scores`) in place; returns its name, or `None` if the model has ≤ 1 maskable layer.
+  - `calibrate_masks_for_retention(model, clusters_by_layer, raw_masks, subtask_dataloaders, eval_fn, *, target_retention_ratio, candidate_fractions=(0.30, …, 1.00), exclude_output_layer=True) -> (masks, chosen_fractions)`: post-hoc calibration picking, per subtask, the sparsest cluster fraction whose retained accuracy is `>= target_retention_ratio * base_acc`. Fractions are tried in ascending order; if none reaches the target the largest is used; empty `candidate_fractions` raises `ValueError`. Masks with `scores=None` are copied (output layer stripped) and omitted from `chosen_fractions`. Subtask loaders must be re-iterable.
 
 ### `benchmarks.py`
 - **`default_eval_accuracy(model, dataloader) -> float`**: Default classification accuracy evaluator.
@@ -113,6 +115,7 @@ Downstream evaluation suite for discovering, manipulating, applying, and benchma
 - **Structural & Control Metrics**:
   - `compute_mask_sharing(masks, full_mask=None) -> dict[str, Any]`: Csordás et al. multi-task mask sharing `|M_i & (OR_{j != i} M_j)| / |M_i|` and optional `remaining_vs_full`.
   - `evaluate_stability(discoverer_factory, model, dataloader, seeds=(0, 1, 2), target_layers=None) -> dict[str, Any]`: Seed-to-seed stability IoU (native, unit, and per-layer) across independent discovery runs.
+  - `pairwise_mask_stability_iou(masks_per_seed, *, use_unit_mask=True) -> float | None`: mean pairwise IoU across seeds for subtask masks shared by every seed (projected to unit masks by default).
   - `evaluate_half_mask_control(model, mask, target_loader, eval_fn=default_eval_accuracy, *, mode="retain", bias_mode="keep", seed=42) -> dict[str, float]`: Csordás half-mask control comparing `full`, `first_half`, and `second_half` masked layers.
   - `compute_confusion_delta(cm_untainted, cm_masked, removed_class) -> dict[str, float]`: Zero-row-safe class-removal confusion matrix delta metrics (`target_recall_drop`, `retained_acc_delta`, `off_target_leakage`, `frobenius_norm`).
 
@@ -128,7 +131,4 @@ Retained for confusion-matrix analysis and legacy experiments:
 - **`weightmask_check.py`**: `WeightmaskCheck`, `MultiClassWeightmaskManager`, `WeightMaskCriterion`, `WeightMasksMetrics`.
 - **`compositionality.py`**: `StaticMaskApplier`, `CompositionalityCheck`, `CompositionalityPipeline`.
 
-**Prototype caveats** (see [`reports/open/tasks_analysis.md`](file:///home/cesare/Projects/PositronixLab/reports/open/tasks_analysis.md)):
-1. `AtlasCheck.extract_weightmasks()` returns dotted keys and 1D bool masks, whereas `StaticMaskApplier` expects underscore-sanitized keys and weight-broadcastable shapes.
-2. `AtlasCheck` leaves `ModularObserver` forward hooks attached after `run()` — call `atlas.observer.on_forward_layer(None)`.
-3. `WeightmaskCheck` runs 1 pass (`num_epochs` ignored), produces `NaN` on empty class slices, and leaves `requires_grad=False`. Prefer `CsordasGumbelDiscoverer` in `positronixlab.baselines` for new work.
+The earlier prototype bugs (key/shape mismatch with `StaticMaskApplier`, leaked `AtlasCheck` hooks, `WeightmaskCheck` epoch/NaN/`requires_grad` issues) are fixed; remaining low-priority items are in [`reports/open/tasks_analysis.md`](../../reports/open/tasks_analysis.md). Prefer the unified API (`AtlasDiscoverer`, `CsordasGumbelDiscoverer`) for new work.

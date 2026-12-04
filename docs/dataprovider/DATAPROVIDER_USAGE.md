@@ -90,9 +90,10 @@ print(addmul.list_subtasks())
 add_loader = addmul.get_subtask("add").train_loader()
 
 # Wrap any classification provider into a class-removal compositional benchmark
+# (always builds subtasks "all" and "without_0" .. "without_{num_classes-1}")
 base = IrisDataProvider(batch_size=16, num_workers=0)
-cr = ClassRemovalDataProvider.from_provider(base, target_classes=[0, 1])
-print(cr.list_subtasks())
+cr = ClassRemovalDataProvider.from_provider(base)
+print(cr.list_subtasks())  # ['all', 'without_0', 'without_1', 'without_2']
 ```
 
 ---
@@ -147,7 +148,7 @@ class SyntheticDataProvider(DataProvider, plugin_name="synthetic_demo"):
         x = torch.randn(n_samples, n_features, generator=g)
         y = torch.randint(0, n_classes, (n_samples,), generator=g)
         self.dataset = TensorDataset(x, y)
-        self.dataset_train, self.dataset_val, self.dataset_test = self._split_dataset(self.dataset)
+        self._split_dataset(self.dataset)  # populates dataset_train / dataset_val / dataset_test
 
 
 provider = SyntheticDataProvider(batch_size=16, split=[0.7, 0.15, 0.15], num_workers=0)

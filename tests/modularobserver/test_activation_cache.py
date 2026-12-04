@@ -106,3 +106,15 @@ def test_activation_cache_raises_on_callback_error_without_persisting(
     assert not (cache_dir / "tensors.pt").exists()
     assert not (cache_dir / "metadata.pt").exists()
 
+
+
+def test_activation_cache_imports_in_fresh_interpreter():
+    """Regression: importing modularobserver first must not hit a baselines/tasks import cycle."""
+    import os
+    import subprocess
+    import sys
+
+    code = "from positronixlab.modularobserver import ActivationCache, infer_layer_info, reduce_activation_2d"
+    env = {**os.environ, "POSITRONIXLAB_COMPILE": "0"}
+    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=env)
+    assert result.returncode == 0, result.stderr
