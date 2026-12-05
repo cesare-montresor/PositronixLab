@@ -58,7 +58,7 @@ Split from a single monorepo into 4 sibling repos (plus SOTA reference symlinks 
 - `.github/workflows/` — Release only, no CI: `publish.yml` (push to `release` branch) calls `release.yml` (GitHub release), then publishes missing releases to PyPI (trusted publishing); `sync-pypi.yml` is a manual-only copy of that sync. Run lint/type/tests locally.
 - `PONNYTAIL_PLAYBOOK.md`, `PROFILING_PLAYBOOK.md` — generic agent playbooks (cleanliness refactoring, performance profiling); findings land in `reports/open/`.
 - `tests/` — Unit tests mirroring `positronixlab/` (`pytest.ini` sets `testpaths = tests`).
-- `docs/` — Per-module `*_SYSTEM.md` / `*_USAGE.md` docs, Ax guides, `components.md`, and media.
+- `docs/` — Per-module `*_SYSTEM.md` / `*_USAGE.md` docs, Ax guides, `components.md`, and media. `docs/methods/`: methods guide by mechanism (what to use for what, limits, status), append-only attempts log (every tried approach, including negative results), and literature surveys.
 - `examples/` — Standalone runnable CPU examples per module (incl. `examples/tasks/example_atlas_vs_sota.py`).
 - `reports/` — `reports/open/` (remaining non-`xfail` issues, `overall_analysis.md`, `SOTA_integration.md`, `positronixlab_review_v0.1.3.md`) and `reports/solved/` (archived resolved issues).
 
