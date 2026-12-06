@@ -193,7 +193,7 @@ class UmapProcessor(Processor):
         if labels.shape[0] != pts.shape[0]:
             return None
 
-        ks = np.unique(labels)
+        ks = np.unique(labels[labels >= 0])  # -1 = noise, not a cluster
         if ks.size == 0:
             return np.empty((0, pts.shape[1]), dtype=np.float32)
         return np.stack([pts[labels == k].mean(axis=0) for k in ks]).astype(np.float32)

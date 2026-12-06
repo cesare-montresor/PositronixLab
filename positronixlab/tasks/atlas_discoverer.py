@@ -18,6 +18,7 @@ import torch.nn as nn
 
 from positronixlab.baselines.base import get_maskable_layer_names
 from positronixlab.modelprobe import ModelProbe, UnboundedPolicy, make_2d_reducer
+from positronixlab.modularcluster.labels import cluster_ids, num_clusters
 from positronixlab.modularcluster.modularcluster_kmeans import ModularClusterKmeans
 from positronixlab.modularobserver.activation_cache import infer_layer_info
 from positronixlab.modularobserver.activation_cache import (
@@ -387,7 +388,7 @@ class AtlasDiscoverer(SubnetworkDiscoverer):
                 continue
             labels_long = labels.detach().cpu().long()
             energy_cpu = energy.detach().cpu()
-            unique_c = torch.unique(labels_long)
+            unique_c = cluster_ids(labels_long)  # noise units (-1) are never selected
             cluster_scores = []
             for cid in unique_c:
                 c_mask = labels_long == cid
@@ -419,7 +420,7 @@ class AtlasDiscoverer(SubnetworkDiscoverer):
             "top_cluster_fraction": frac,
             "selected_clusters": selected_clusters,
             "num_clusters": {
-                k: int(torch.unique(v).numel()) for k, v in clusters_by_layer.items()
+                k: num_clusters(v) for k, v in clusters_by_layer.items()
             },
         }
         if extra_metadata:

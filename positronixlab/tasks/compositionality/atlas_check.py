@@ -206,6 +206,8 @@ class AtlasCheck:
         cluster_stats = {}
         for (cluster, y), count in zip(unique, counts, strict=False):
             cluster, y, count = int(cluster), int(y), int(count)
+            if cluster < 0:  # noise units belong to no cluster
+                continue
             if cluster not in cluster_stats:
                 cluster_stats[cluster] = self.get_distribution()
             cluster_stats[cluster].update(y, count)
@@ -232,6 +234,8 @@ class AtlasCheck:
         cluster_stats = {}
         for (cluster, y_hat), count in zip(unique, counts, strict=False):
             cluster_id, y_val, cnt = int(cluster), int(y_hat), int(count)
+            if cluster_id < 0:  # noise units belong to no cluster
+                continue
             
             if cluster_id not in cluster_stats: 
                 cluster_stats[cluster_id] = self.get_distribution()

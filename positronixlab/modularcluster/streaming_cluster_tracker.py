@@ -151,7 +151,9 @@ class StreamingClusterTracker:
         inv_remap[row_ind] = col_ind  # old_label_id -> new_label_id
         remap_t = torch.as_tensor(remap, device=labels.device)
         inv_remap_t = torch.as_tensor(inv_remap, device=centroids.device)
-        return centroids[inv_remap_t], remap_t[labels]
+        noise = labels < 0
+        relabelled = torch.where(noise, labels, remap_t[labels.clamp_min(0)])
+        return centroids[inv_remap_t], relabelled
 
     def _gate_k_change(self, new_k: int) -> int:
         """
