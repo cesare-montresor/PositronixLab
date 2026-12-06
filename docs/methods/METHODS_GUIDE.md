@@ -53,12 +53,14 @@ See [contrastive_objectives_survey.md](contrastive_objectives_survey.md) for sou
 
 | Method | Status | Where | Use for | Limits |
 |---|---|---|---|---|
-| Energy-based `selectivity`, `contrastive`, `raw`, `distribution` + top fraction of clusters | implemented | `tasks/atlas_discoverer.py`, AtlasCompose plugin | Current readout. | Drifted from the original method (energies instead of activation counts); the kept fraction is an operating point, not a property of the embedding. |
-| Count-based readout (original rule: a cluster is active if any unit in it is active; cluster × label count matrix) with share / activation-rate / dead-shared-specific masks | candidate | — | Restores the original method; supervised modularity score s_k = 1 − e^−KL(p_k‖u) as a byproduct; per-sample cluster activation pattern for continual-learning work. | Needs labels (Y, or Ŷ for classification); subtask ids partly reintroduce the "known question". |
+| Energy-based `selectivity`, `contrastive`, `raw`, `distribution` + top fraction of clusters | implemented, retired from AtlasCompose (2026-12-05) | `tasks/atlas_discoverer.py` | Earlier readout (Stage 2B v3). | Drifted from the original method (energies instead of activation counts); the kept fraction is an operating point, not a property of the embedding. |
+| Count-based readout (original rule: a cluster is active if any unit in it is active, optionally a minimum active fraction; cluster × label count matrix) with `rate` r_k(c) ≥ τ or `share` p_k(c) ≥ τ; retention calibration sweeps τ | implemented (current) | `tasks/cluster_readout.py` | Restores the original method; supervised modularity score s_k = 1 − e^−KL(p_k‖u) as a byproduct; per-sample cluster activation pattern for continual-learning work. | Needs labels (Y, or Ŷ for classification); subtask ids partly reintroduce the "known question". |
+
+**Mask policy (every method, `ModularityBenchmark(mask_policy=...)`):** `split` retains a task's mask but ablates only its exclusive part (`tasks.masks.exclusive_masks`: what no other task's mask of the same method contains); `single` uses one mask for both tests; `both` logs both. For the Atlas, `split` on `rate` masks equals the cluster-level rule "remove clusters only this label uses".
 
 ## 6. Modularity scores
 
 | Score | Status | Labels | Notes |
 |---|---|---|---|
 | `unsup_cluster_sparsity`, `unsup_active_purity` (original any-active rule), `unsup_coherence`, `unsup_r2_act`, `unsup_q_act` (Newman–Girvan on the co-activation graph) | implemented (AtlasCompose plugin) | none | Long-term goal: a label-free modularity measure that tracks weight-mask sparsity. Pooled correlations are inflated by between-preset differences; use within-preset statistics. |
-| Supervised s_k (original KL specialization) | implemented with energies; count-based version is a candidate | yes | Original: count matrix from the any-active rule. |
+| Supervised s_k (original KL specialization) | implemented, count-based (`ClusterActivationCounts.supervised_modularity`; `cluster_kl_spec` in AtlasCompose) | yes | Original: count matrix from the any-active rule. Before 2026-12-05 `cluster_kl_spec` used mean energies: not comparable. |

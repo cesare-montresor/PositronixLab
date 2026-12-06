@@ -44,3 +44,9 @@ Format: **date — what** (repo) · setup · outcome · evidence · decision.
 - Setup: blobs + 10% noise, N ∈ {64…4096}, d ∈ {8, 16, 32}, `min_cluster_size` = `min_samples` = 2% of N.
 - Outcome: at FC sizes (N ≤ 512) all implementations take 0.2–5 ms. N = 4096, d = 16: sklearn 330 ms, fast_hdbscan 63 ms, hdbscan-rs 154 ms, hdbscan 750 ms. fast_hdbscan switches to an approximate path above d = 30 and pays a ~46 s numba compile per fresh process without a warm cache. `min_samples` conventions differ by one (sklearn counts the point itself, matching Campello et al. 2013).
 - Decision: sklearn as the default backend, others optional.
+
+**2026-12-05 — Count-based readout and split mask policy** (PositronixLab + AtlasCompose)
+- Change: attribution back to the original activation counts (cluster active on a sample if any unit is active; threshold on the active fraction available, default any), masks from `rate` or `share` ≥ τ. The selectivity test now ablates only each task's exclusive part (what no other task's mask contains), for **every** method, Csordás and Lepori included, so the Atlas and the baselines are compared like for like; `single` stays available.
+- Reason: the energy readouts had drifted from the original method; ablating a component shared with another task penalises selectivity for every method alike, and a two-mask Atlas against one-mask baselines would be an unfair comparison.
+- Setup: Phase 2 objective = `rate` ≥ 0.5 with `split`; `rate`/`share` × τ ∈ {0.25, 0.5, 0.75} logged per trial (`atlas_<mode>_t<pct>`); Phase 3 retention points calibrate τ per subtask. Units labelled −1 (HDBSCAN noise) audited across the code: never a cluster, never in a mask.
+- Outcome: pending the next server run. Earlier `cluster_kl_spec`, `atlas_selectivity` and baseline selectivity values (single mask, energy readout) are not comparable with these.

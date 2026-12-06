@@ -15,7 +15,7 @@ import statistics
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import torch
 import torch.nn as nn
@@ -27,6 +27,7 @@ from positronixlab.tasks.masks import (
     BiasMode,
     MaskApplier,
     SubnetworkMask,
+    exclusive_masks,
 )
 from positronixlab.utils.telemetry import ResourceMonitor
 from positronixlab.utils.utils import save_data
@@ -150,6 +151,17 @@ def resolve_subtask_criterion(dp: Any, subtask: str | None = None) -> nn.Module:
     return getattr(dp, "criterion", None) or nn.CrossEntropyLoss()
 
 
+MaskPolicy = Literal["single", "split", "both"]
+"""How masks are used in the two tests.
+
+- ``single``: one mask per task for both tests (retain it; ablate it).
+- ``split``: retain the task's mask; ablate only its exclusive part (what no other task's mask
+  of the same method contains, see :func:`exclusive_masks`). Same rule for every method.
+- ``both``: evaluate each mask under both policies (``split`` rows are the primary ones).
+"""
+ABLATE_MODES: frozenset[str] = frozenset({"zero_ablate", "random_ablate"})
+
+
 def _mask_counts(mask: SubnetworkMask, model: nn.Module) -> dict[str, Any]:
     """Compute unit-level and weight-level active counts & sparsities."""
     unit_mask = mask.to_unit_mask()
@@ -193,6 +205,9 @@ class SubnetworkEvalResult:
     total_weights: int = 0
     masked_weights: int = 0
     weight_sparsity: float = 0.0
+    mask_policy: str = "single"
+    ablate_active_units: int = 0  # units zeroed by the ablation modes (= active_units for single)
+    ablate_active_weights: int = 0
     metadata: dict[str, Any] = field(default_factory=dict)
 
     @property
@@ -239,7 +254,15 @@ class BenchmarkReport:
             by_method.setdefault(r.method, []).append(r)
 
         summary: dict[str, float] = {}
+        split_methods = {r.method for r in self.results if r.mask_policy == "split"}
+        grouped: dict[str, list[SubnetworkEvalResult]] = {}
         for method, rows in by_method.items():
+            for r in rows:
+                # Split rows are primary; single rows of a method that also has split rows get
+                # a ``_single`` suffix so both stay visible.
+                key = method if (r.mask_policy == "split" or method not in split_methods) else f"{method}_single"
+                grouped.setdefault(key, []).append(r)
+        for method, rows in grouped.items():
             ret = [r.retain_accuracy for r in rows if r.retain_accuracy is not None]
             abl = [r.zero_ablate_accuracy for r in rows if r.zero_ablate_accuracy is not None]
             sel = [r.selectivity for r in rows if r.selectivity is not None]
@@ -285,7 +308,11 @@ class ModularityBenchmark:
         modes: Sequence[AblationMode] = ("retain", "zero_ablate"),
         bias_mode: BiasMode = "keep",
         seed: int = 42,
+        mask_policy: MaskPolicy = "single",
     ) -> None:
+        if mask_policy not in ("single", "split", "both"):
+            raise ValueError(f"mask_policy must be 'single', 'split' or 'both', got {mask_policy!r}")
+        self.mask_policy: MaskPolicy = mask_policy
         self.eval_fn = eval_fn
         self.modes = tuple(modes)
         self.bias_mode: BiasMode = bias_mode
@@ -302,14 +329,23 @@ class ModularityBenchmark:
         baseline_accuracy: float | None = None,
         off_target_loaders: dict[str, Iterable[Any]] | None = None,
         bias_mode: BiasMode | None = None,
+        ablate_mask: SubnetworkMask | None = None,
+        mask_policy: str = "single",
     ) -> SubnetworkEvalResult:
-        """Evaluate a single ``SubnetworkMask`` on ``target_loader`` (and optional off-target splits)."""
+        """Evaluate a single ``SubnetworkMask`` on ``target_loader`` (and optional off-target splits).
+
+        ``ablate_mask`` (default: ``mask``) is what the ablation modes zero; the other modes and
+        the sparsity counts use ``mask``.
+        """
         base_acc = (
             float(baseline_accuracy)
             if baseline_accuracy is not None
             else float(self.eval_fn(model, target_loader))
         )
         counts = _mask_counts(mask, model)
+
+        ablate = mask if ablate_mask is None else ablate_mask
+        ablate_counts = counts if ablate_mask is None else _mask_counts(ablate_mask, model)
 
         mode_scores: dict[str, float | None] = {
             "retain": None,
@@ -324,7 +360,8 @@ class ModularityBenchmark:
         resolved_bias_mode = self.bias_mode if bias_mode is None else bias_mode
         for mode in self.modes:
             try:
-                applier = MaskApplier(model, mask, mode=mode, bias_mode=resolved_bias_mode, seed=self.seed)
+                mode_mask = ablate if mode in ABLATE_MODES else mask
+                applier = MaskApplier(model, mode_mask, mode=mode, bias_mode=resolved_bias_mode, seed=self.seed)
                 applier.__enter__()
             except ValueError as exc:
                 if mode != "complement_sampled":
@@ -358,6 +395,9 @@ class ModularityBenchmark:
             randomly_sampled_accuracy=mode_scores["randomly_sampled"],
             complement_sampled_accuracy=mode_scores["complement_sampled"],
             off_target_zero_ablate=off_target_scores,
+            mask_policy=mask_policy,
+            ablate_active_units=int(ablate_counts["active_units"]),
+            ablate_active_weights=int(ablate_counts["active_weights"]),
             metadata=metadata,
             **counts,
         )
@@ -388,37 +428,45 @@ class ModularityBenchmark:
 
         results: list[SubnetworkEvalResult] = []
         primary_masks: dict[str, dict[str, SubnetworkMask]] = {}
+        policies = {"single": ("single",), "split": ("split",), "both": ("split", "single")}[self.mask_policy]
 
         for method, per_subtask in masks_by_method.items():
-            primary_masks[method] = {}
-            for subtask, mask_or_seq in per_subtask.items():
-                if subtask not in subtask_loaders:
-                    continue
-                mask_list: list[SubnetworkMask] = (
-                    [mask_or_seq]
-                    if isinstance(mask_or_seq, SubnetworkMask)
-                    else list(mask_or_seq)
-                )
-                if mask_list:
-                    primary_masks[method][subtask] = mask_list[0]
-                m_model = eval_models.get(method, model)
+            lists: dict[str, list[SubnetworkMask]] = {
+                subtask: ([m] if isinstance(m, SubnetworkMask) else list(m))
+                for subtask, m in per_subtask.items()
+                if subtask in subtask_loaders
+            }
+            lists = {k: v for k, v in lists.items() if v}
+            primary_masks[method] = {k: v[0] for k, v in lists.items()}
+            # Exclusive parts per sweep index: index i of each task against index i of the others
+            # (their first mask when a sweep is shorter).
+            n_idx = max((len(v) for v in lists.values()), default=0)
+            exclusive_at: list[dict[str, SubnetworkMask]] = []
+            if "split" in policies:
+                for i in range(n_idx):
+                    exclusive_at.append(exclusive_masks({k: v[i] if i < len(v) else v[0] for k, v in lists.items()}))
+            m_model = eval_models.get(method, model)
+            for subtask, mask_list in lists.items():
                 m_base = (
                     baselines[subtask]
                     if m_model is model
                     else float(self.eval_fn(m_model, subtask_loaders[subtask]))
                 )
-                for mask in mask_list:
-                    results.append(
-                        self.evaluate_mask(
-                            m_model,
-                            mask,
-                            subtask_loaders[subtask],
-                            method=method,
-                            subtask=subtask,
-                            baseline_accuracy=m_base,
-                            off_target_loaders=subtask_loaders,
+                for i, mask in enumerate(mask_list):
+                    for policy in policies:
+                        results.append(
+                            self.evaluate_mask(
+                                m_model,
+                                mask,
+                                subtask_loaders[subtask],
+                                method=method,
+                                subtask=subtask,
+                                baseline_accuracy=m_base,
+                                off_target_loaders=subtask_loaders,
+                                ablate_mask=exclusive_at[i][subtask] if policy == "split" else None,
+                                mask_policy=policy,
+                            )
                         )
-                    )
 
         # Cross-method alignment against reference_method (unit & weight IoU)
         alignments: list[dict[str, Any]] = []
@@ -450,7 +498,7 @@ class ModularityBenchmark:
             baselines=baselines,
             results=results,
             alignments=alignments,
-            metadata=dict(metadata or {}),
+            metadata={**dict(metadata or {}), "mask_policy": self.mask_policy},
         )
 
 

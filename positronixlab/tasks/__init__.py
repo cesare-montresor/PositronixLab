@@ -4,6 +4,7 @@ from positronixlab.tasks.atlas_discoverer import AtlasDiscoverer
 from positronixlab.tasks.benchmarks import (
     BenchmarkReport,
     CompositionalAblationBenchmark,
+    MaskPolicy,
     ModularityBenchmark,
     SubnetworkEvalResult,
     compute_confusion_delta,
@@ -26,6 +27,7 @@ from positronixlab.tasks.masks import (
     Granularity,
     MaskApplier,
     SubnetworkMask,
+    exclusive_masks,
 )
 
 __all__ = [
@@ -35,6 +37,7 @@ __all__ = [
     "CompositionalAblationBenchmark",
     "Granularity",
     "MaskApplier",
+    "MaskPolicy",
     "ModularityBenchmark",
     "RandomMaskDiscoverer",
     "SubnetworkDiscoverer",
@@ -46,6 +49,7 @@ __all__ = [
     "default_eval_accuracy",
     "evaluate_half_mask_control",
     "evaluate_stability",
+    "exclusive_masks",
     "make_accuracy_fn",
     "pairwise_mask_stability_iou",
     "resolve_subtask_criterion",

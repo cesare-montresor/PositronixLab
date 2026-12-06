@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import math
 import zlib
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
@@ -348,6 +348,43 @@ class SubnetworkMask:
             scores=payload.get("scores"),
             metadata=payload.get("metadata", {}),
         )
+
+
+def exclusive_masks(masks_by_task: Mapping[str, SubnetworkMask]) -> dict[str, SubnetworkMask]:
+    """Per task, the part of its mask that no other task's mask contains.
+
+    For the selectivity test: ablating a component another task also uses would hurt that
+    task too, so only the exclusive part is removed. The same rule applies to every method
+    (unit or weight masks), so comparisons stay like for like. A layer missing from the other
+    masks counts as unused by them. The result keeps the task mask's metadata (e.g.
+    ``native_mask_shapes`` for random controls); compare masks of one method only.
+    """
+    names = list(masks_by_task)
+    out: dict[str, SubnetworkMask] = {}
+    for name in names:
+        mask = masks_by_task[name]
+        others = [masks_by_task[o] for o in names if o != name]
+        for other in others:
+            if other.granularity != mask.granularity:
+                raise ValueError(
+                    f"exclusive_masks needs one granularity per method ({mask.granularity!r} vs "
+                    f"{other.granularity!r} for {name!r})."
+                )
+        excl: dict[str, torch.Tensor] = {}
+        for layer, m in mask.masks.items():
+            used_elsewhere = torch.zeros_like(m)
+            for other in others:
+                om = other.masks.get(layer)
+                if om is not None:
+                    used_elsewhere |= om.to(m.device).bool()
+            excl[layer] = m & ~used_elsewhere
+        out[name] = SubnetworkMask(
+            name=f"{mask.name}__exclusive",
+            granularity=mask.granularity,
+            masks=excl,
+            metadata={**mask.metadata, "exclusive_of": [o for o in names if o != name]},
+        )
+    return out
 
 
 def _sample_random_binary_mask(
