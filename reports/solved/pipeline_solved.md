@@ -18,3 +18,36 @@
 | **B7 (`b414936`)** | `BaseConfig.load()` crashed on non-dict YAML/JSON root; `save()` used `yaml.dump` vs `safe_load` & case-sensitive `.json` | Switched to `yaml.safe_dump` + tuple/dict validation in `pipeline/config.py`; B7 xfail removed and passing. |
 | **B1 (2026-11-27)** | `PipelineConfig` transitively imported `parallelazy` via `PipelineOptions(ManagerOptions)` | Moved `PipelineOptions` to `pipeline/pipeline_options.py` with lazy PEP 562 export in `pipeline/__init__.py` & `pipeline_config.py`; guarded `PipelineConfig` type hints under `if TYPE_CHECKING:` across `deeplearning`, `metamodel`, `modularobserver`, `modularspace`, and `tasks/compositionality`. Verified with `sys.modules['parallelazy'] = None`. |
 | **B3 (2026-11-30)** | `Pipeline.wait()` spammed error logs when `terminate_on_error=False`, overslept past timeout, and lost errors after `shutdown()` | Deduplicated error logging, clamped `sleep_for` to remaining timeout, and cached `self._last_errors` before `shutdown()` (`pipeline.py:133-163`). |
+
+
+---
+
+Archived 2026-12-06 (v0.2.0)
+
+# `positronixlab/pipeline` — Open Issues Analysis
+
+> **Status (2026-11-27 — `b414936`):** **34 passed, 0 xfailed, 0 failed** (`tests/pipeline/`).
+> **Solved issues archive:** Resolved B2, B5, B7, v0.1.3 A9d/C6, `get_errors()` empty-list regression, and lazy-export caching moved to [solved/pipeline_solved.md](file:///home/cesare/Projects/PositronixLab/reports/solved/pipeline_solved.md).
+
+---
+
+## 1. Open Bugs & Defects
+
+### High / Medium Severity
+
+1. **`Pipeline.is_error()` misses abrupt worker crashes (SIGKILL / OOM) (B4)**
+   - **Location:** `positronixlab/pipeline/pipeline.py:77-83`
+   - **Details:** Only checks `worker_status.state == "error"`, missing workers whose process died abruptly while `worker_status` is `None` or `"running"`.
+
+### Low Severity
+
+4. **`Pipeline.__init__` `_closed` init order & `close()` ordering (B6 remaining):** `pipeline.py:34-38, 192-194`.
+5. **`_log_status_snapshot()` logs errors at `INFO` level (B8):** `pipeline.py:178-179`.
+
+---
+
+## 2. Open Design Issues
+
+- Duplicate `epochs` vs `train_epochs` and inconsistent `input_reduce_every=0` vs `output_reduce_every=-1` in `PipelineConfigV1`/`V2`; stale `PipelineConfigV1` docstring.
+- `PipelineOptions` does not share `BaseConfig` serialization API.
+- `pipeline/__init__.py` lacks an `if TYPE_CHECKING:` block.

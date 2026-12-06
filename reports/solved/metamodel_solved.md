@@ -22,3 +22,16 @@
 | **B11 (P1, 2026-11-27)** | `layer_size()` failed on `ResNet` blocks and `ConvTranspose*d` | Unwrapped `nn.Sequential` `.layer` after `ResNet` and added `ConvTranspose{1,2,3}d` & `RNN`/`LSTM`/`GRU` support (`metamodel.py:398-412`); xfail removed and passing. |
 | **B12 (`rnn`, P2, 2026-11-27)** | `'rnn'` listed in `LAYER_TYPES` but unimplemented in `block_layer()` / `block_batch_norm()` | Implemented `nn.RNN(input_dim, output_dim, batch_first=True)` and `BatchNorm1d` for `model_type == 'rnn'` (`metamodel.py:179-189`); xfail removed and passing. |
 | **B13 (2026-11-30)** | `BaseModel.load()` lacked default `path=None` and `map_location=self.device` | Added `path=None` default and `map_location=self.device` (`metamodel.py:45-50`). |
+
+---
+
+Archived 2026-12-06 (v0.2.0)
+
+- **B2 (rest)**: `PipelineConfig` imports in `metamodel.py` / `metacriterion.py` are `TYPE_CHECKING`-only; importing `positronixlab.metamodel` no longer needs `parallelazy`.
+- **B3 / B4 / B7 / B8**: output head uses `output_hidden_dim` / `output_data_shape` correctly, CNN heads get `AdaptiveAvgPool2d + Flatten`, `device` is honoured, `dropout_every <= 0` disables dropout.
+- **B6 (head)**: last classification/regression layer emits raw logits (no activation/BN/dropout).
+- **B12 (decnn BN, transformer advertising)**: `decnn` supports BN/GroupNorm; `'transformer'` removed from `LAYER_TYPES`.
+- **B13**: `load()` raises `FileNotFoundError`, uses `map_location`; `save()` is atomic (temp file + `os.replace`).
+- **B14 / E2**: `torchsummary` imported lazily in `print()`, device passed as `.type`, conv models require `input_size`.
+- **B15 (partial)**: `MetaMetric.custom_metrics` dict, regression/autoencoder default `mse`, `.detach()` only on tensors.
+- **Design**: reduce cadence unified (`(layer_num + 1) % reduce_every`), `MetaTransform.__call__` added, unused imports removed.

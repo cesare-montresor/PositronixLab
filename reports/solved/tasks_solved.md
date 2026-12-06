@@ -39,3 +39,13 @@
 | **Legacy #10 (2026-11-27)** | `CompositionalityPipeline` crashed when `dataprovider.test` was `None` | Fell back `self.dataprovider.test or self.dataprovider.val or self.dataprovider.train` (`compositionality.py:233`); xfail removed and passing. |
 | **Conv1D `to_unit_mask` & `bias_mode` wiring (2026-11-27)** | `SubnetworkMask.to_unit_mask()` reduced wrong axis for HuggingFace `Conv1D`; `ModularityBenchmark` did not expose `bias_mode` | Added optional `model` param with `Conv1D` transpose in `masks.py:108-127` and wired `bias_mode` into `ModularityBenchmark.__init__` / `evaluate_mask()` (`benchmarks.py:257-305`). |
 | **`complement_sampled` + `bias_mode="mask"` clamp (2026-11-30)** | `_sample_random_binary_mask` raised `ValueError` when >50% of projected units were active | Clamped `n_active_b` to `min(n_active_b, n_eligible_b)` (`masks.py:477-482`). |
+
+
+---
+
+## Archived 2026-12-06 (v0.2.0)
+
+- C3: `AtlasDiscoverer(forward_fn=...)` for dict/multi-tensor batches (async-hook probe mode).
+- C5: default `k_max` cap and the small-layer single-cluster fallback are logged at INFO.
+- Retired prototype: #11 device mismatch fixed (`ys` moved to model device); #12 broken `_cluster_output_attribution` removed; #14 `DiscreteDistribution.total_count` kept as float.
+- `tasks/compositionality/` retired (kept for the record, unexported); `AtlasCheck` uses plain forward hooks since `ModularObserver` was removed.

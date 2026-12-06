@@ -1,21 +1,16 @@
 # `positronixlab/nas` — Open Issues Analysis
 
-> **Status (2026-11-27):** **0 open `xfail`s** (`tests/nas/`; 3 sandbox-only `parallelazy` stub errors when `../parallelazy` is outside workspace).
-> **Solved issues archive:** Resolved #1 (Ax 1.3 `failed_reason=`), #3 (`warm_start_from` DB restore), #4 (solo OOM retry), #7 (`export_best` stale YAML), #8 (`TrialConfig` `device=None`), #9 (`extract_metrics`), lazy `__init__.py`, and C6/C7 moved to [solved/nas_solved.md](file:///home/cesare/Projects/PositronixLab/reports/solved/nas_solved.md).
+> **Status (2026-12-06, v0.2.0):** trimmed to still-open items after re-checking the code. Resolved items: [solved/nas_solved.md](../solved/nas_solved.md).
 
 ---
 
-## 1. Open Bugs & Defects
+## Open Issues (Low)
 
-### Low Severity & Robustness
+1. **`eval_fn` returning `TrialResult` keeps its own `duration_sec` (#10):** `experiment.py:_run_single_trial` returns it unchanged, so a result built without timing reports `0.0`.
+2. **Silent shadowing (#11 remaining):** when both `trial_pipeline_cls` and `eval_fn` are given, `eval_fn` is silently ignored.
 
-4. **`eval_fn` returning `TrialResult` leaves `duration_sec=0.0` (#10):** `experiment.py:346-347`.
-5. **Validation & side-effect gaps (#11):** Unvalidated `reconcile_running`, silent shadowing of `eval_fn` and `PipelineOptions.poll_interval`, and `get_best()` creating empty `trials/trial_NNN/` dirs (`experiment.py:114-117, 142, 339, 530`).
-6. **v0.1.3 E5:** Top-level `ax.*` imports without `[nas]` extra hint (`experiment.py:29-31`).
+## Open Design Notes
 
----
-
-## 2. Open Design Notes
-
-- Direct access to Ax's private `client._experiment` in 4 places; `warm_start_from()` is not idempotent (duplicates trials if called twice) and doesn't sort progression steps; `TrialResult` lacks `.load()`.
-- Ax internal SQLAlchemy decoder emits deprecation warnings during tests.
+- Ax private API: `_ax_experiment()` still reads `client._experiment` (4 call sites); breaks if Ax renames it.
+- `TrialResult` has no `.load()` counterpart to its JSON export.
+- Ax's SQLAlchemy decoder emits deprecation warnings during tests.

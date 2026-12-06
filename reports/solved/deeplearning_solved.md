@@ -21,3 +21,16 @@
 | **B9 (P1, 2026-11-27)** | Multiple `backward=True` metrics crashed without summing losses | Sums all `backward=True` losses before a single `.backward()` call and replaces `.data.item()` with `.detach().item()` (`deeplearning_base.py:87-105`); xfail removed and passing. |
 | **Config gap (P2, 2026-11-27)** | `DeeplearningBase.__init__` required `config.task`, failing on standalone `TrainConfig` | Changed to `getattr(config, "task", None)` (`deeplearning_base.py:29`); xfail removed and passing. |
 | **B8 (phase) & B10 (2026-11-30)** | `DeeplearningTrain.on_*()` ignored invalid `phase`; `inference()` broadcast `(N, 1)` targets and leaked `eval()` mode on exception | Validated `phase in ("train", "val", "both")`, reshaped `y` via `y.reshape(-1)`, and wrapped `self.model.train()` restore in `try/finally` (`deeplearning_train.py`). |
+
+
+---
+
+## Archived 2026-12-06 (v0.2.0)
+
+- Eager `PipelineConfig` import: now under `TYPE_CHECKING` (`deeplearning_base.py`); no `parallelazy` at import.
+- B8: `on_*()` validate `phase` (`_validate_phase`, raises `ValueError`).
+- B10: `inference()` flattens targets (`y.reshape(-1)`) and restores `model.train()` in `finally`.
+- B11: batch arity validated with a clear error; `evaluate()` annotated `-> list[dict[str, float]]`.
+- Config drift: `TrainConfig.epochs`/`train_epochs` kept in sync (`epochs` is a documented alias); `train(epoch_total)` takes the count explicitly.
+- Early stopping: unknown `early_stop_metric` now raises instead of never firing.
+- Hygiene: no `print()`; `tqdm.asyncio` replaced by `tqdm`; device via `resolve_model_device()`.

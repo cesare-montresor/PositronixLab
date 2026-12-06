@@ -22,3 +22,13 @@
 | **B6 (P1, 2026-11-27)** | `ModularClusterKmeansStream.fit()` warm-start ignored `self.k_min` / `self.k_max` | Clamped warm-start `[k_min, k_max]` against `self._compute_k_range(n)` (`modularcluster_kmeans_stream.py:257-260`); xfail removed and passing. |
 | **A6a / A6b / B9 stream parity (2026-11-27)** | `ModularClusterKmeansStream` lacked `k_min > k_max` 1-cluster fallback, `< 2` unique-label silhouette guard, and `try/finally` `_effective_max_iter` reset | Ported both guards and `try/finally` reset (plus `is not None` check) to `modularcluster_kmeans_stream.py`. |
 | **B8 (partial, 2026-11-30)** | `StreamingClusterTracker` leaked `_pending_k` after debounce acceptance and rejected `torch.Tensor` | Reset `_pending_k`/`_pending_k_streak` on acceptance and converted `torch.Tensor` inputs in `update()` (`streaming_cluster_tracker.py:188-206`). |
+
+
+---
+
+## Archived 2026-12-06 (v0.2.0)
+
+- B8: `StreamingClusterTracker` resets `_pending_k` on acceptance/rejection, accepts `torch.Tensor` positions; republishing the previous assignment while a K change is held back is now documented behaviour.
+- B9: `_effective_max_iter` restored in `try/finally`, `max_iter_override is not None` (0 no longer falsy); `tol` documented as accepted-but-unused.
+- D3: optional `silhouette_sample_size` for large `n`.
+- Hygiene: `print()` replaced by module loggers (except the explicit `print_stats()` methods); `modularcluster/README.md` no longer refers to `PluginModularCluster` as live.

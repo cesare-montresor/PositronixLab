@@ -30,3 +30,19 @@
 | **#14 (Legacy, 2026-11-27)** | `SpaceMath.get_quantile_k_kernels_per_sample` indexed `sorted_indices` with unsorted mask positions | Filtered `sorted_indices[b]` via `selected_mask[b, order]` (`spacemath.py:258-263`); xfail removed and passing. |
 | **#16 (Legacy, 2026-11-27)** | `SpaceMath.distance` Euclidean pairwise `.squeeze()` collapsed `(1, N)` to `(N,)` | Removed `.squeeze()` (`spacemath.py:81`); xfail removed and passing. |
 | **v0.1.3 B4 (`torch.where`, 2026-11-30)** | `score_normalize_by_threshold` multiplied by mask (`inf * 0 = NaN`) | Switched to `torch.where(idxs_on, ..., zeros)` and `torch.where(idxs_off, ..., zeros)` (`scoring.py:20-22`). |
+
+
+---
+
+## Archived 2026-12-06 (v0.2.0)
+
+- B4: Softmax override only when `apply_activation=True`; `score_normalize_by_threshold` uses `torch.where` (no `inf*0`); sign-preserving scorers document ReLU behaviour (silent units = -1, `firing_*` aliases).
+- `is_layer` excludes `nn.Bilinear`/`nn.Identity`, matches `nn.Linear`/`ConvNd` subclasses via `isinstance`.
+- `reduce_conv_locality` pools `|x|` and supports 5D `Conv3d` (`max_pool3d`).
+- `stats_update_` handles non-zero thresholds; `sigreg_weak`/`sigreg_strong` return 0 on empty / single-row input.
+- Exports: `reduce_seq_*`, `DEFAULT_REDUCER_BY_LAYER`, `get_loss` exported; `sigreg(method=)` case-insensitive.
+- D5: `torch.compile` skips CPU calls by default (`POSITRONIXLAB_COMPILE_CPU=1` to opt in).
+- No import-time side effects: `set_fast_matmul()` opt-in, no `torch.Tensor` monkey-patching.
+- `SpaceType.normalize_name` uses an explicit alias table (raises on unknown names).
+- Hygiene: `print()` in `common.py`/`spacemath.py` replaced by the module logger; Italian comments removed from `sigreg.py`.
+- `LayerType`/`ActivationType` moved to `spacemath/types.py`; `spacemath.py` is now the retired v1 `SpaceMath` (unexported, kept for the record) and re-exports the enums.

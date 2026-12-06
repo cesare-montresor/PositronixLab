@@ -20,3 +20,14 @@
 | **B4 (P1, 2026-11-27)** | `check_tensor()`/`info_tensor()` early-bound `debug`, dropped `debug` forwarding, and reported `"NaN detected"` for `Inf` | Changed default to `debug: bool \| None = None` resolving module `debug` at call time, forwarded `debug=is_debug`, and reported `"Inf detected"` accurately (`utils.py:164-175`); both xfails removed and passing. |
 | **B5 (P1, 2026-11-27)** | `info_tensor()` crashed on integer, boolean, and empty tensors | Guarded `tensor.numel() == 0` and cast non-float/complex tensors via `.float()` before `.mean()` (`utils.py:176-195`); both xfails removed and passing. |
 | **B10 / B11 (2026-11-30)** | `safe_tensor()` caught broad `Exception`; `model_hash()` crashed on non-tensor `state_dict()` entries | Narrowed `safe_tensor()` to `except (TypeError, ValueError)` and hashed `repr(entry)` for non-tensor `state_dict()` items (`utils.py:395, 412-415`). |
+
+
+---
+
+## Archived 2026-12-06 (v0.2.0)
+
+- B7: `is_valid_tensor()` returns a bool (`tensor_invalid_reason()` gives the reason string).
+- B11: `model_hash()` skips non-tensor `state_dict()` entries.
+- B10/C10: `safe_tensor()` narrows exceptions to `ValueError`/`TypeError`.
+- B9: `camel_to_kebab`/`camel_to_snake` share `_camel_split` (no double separators).
+- Hygiene: no one-line `if`s or `print()` left in `utils.py`.

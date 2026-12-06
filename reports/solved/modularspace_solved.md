@@ -15,3 +15,18 @@
 | **B5 (P1, 2026-11-27)** | `ClusterTracker._split_positions()` returned `parent_outer` unchanged when `m == 1` | Offsets single child along seeded unit direction (`custertracker.py:288-293`); xfail removed and passing. |
 | **Cleanup** | Stale `layerspace_old.py` & `custertracking.example.py`; runtime `assert` (`C7`) | Stale files removed; `assert old is not None` replaced with `RuntimeError` (`custertracker.py:160-161`). |
 | **B2 / B6 / B7 / B8 / max_history (2026-11-30)** | `ModularSpace` missing `pairwise=False` & `layer_type` fallback; in-place `observed_layers` mutation; `_one_hot` upper bound; unbounded `ClusterTracker.history` | Passed `pairwise=False` & `.get("layer_type", "linear")` in `modularspace.py`; copied `observed_layers` dicts in `modularspace.py` & `layerspace.py`; validated `assignment < k` and added `max_history` cap in `custertracker.py`. |
+
+---
+
+Archived 2026-12-06 (v0.2.0)
+
+- **B2 / B7 / type hints (retired `ModularSpace`)**: centre distance uses `pairwise=False`; `ModularSpace` is retired (unexported, kept for the record).
+- **B6**: `_init_layers()` copies each `observed_layers` entry before annotating (`layerspace.py:281`).
+- **B8**: `_one_hot()` raises `ValueError` for ids `>= k`.
+- **B9**: `PipelineConfig` imports in `modularspace.py` / `modularoverspace.py` are `TYPE_CHECKING`-only.
+- **v0.1.3 B5 (history)**: `ClusterTracker(max_history=...)` bounds `history`.
+- **Design 1**: `LayerSpace` builds a `SpaceStepSpec` and delegates to `SpaceStep.compute_loss` (no duplicated loss code); `layerspace_old.py` and `custertracking.example.py` removed.
+- **Design 2**: centre repulsion unplugged from `SpaceStep`/`LayerSpace`/config/presets (retired primitive), so the `loss_centers` asymmetry is gone.
+- **Design 3**: `modular_space_spatial_radius` in `LayerSpaceConfig`; `space_epochs` drives the cosine LR schedule.
+- **Design 4**: `custertracker.py` typo kept on purpose (AGENTS.md); docstring now points to `examples/modularspace/example_custertracker.py`.
+- **Design 7**: `torch.compile` wrappers skip CPU calls by default; cache dirs documented in AGENTS.md.

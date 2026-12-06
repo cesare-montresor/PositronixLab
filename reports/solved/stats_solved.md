@@ -23,3 +23,14 @@
 | **#10 (P1, 2026-11-27)** | `UmapProcessor.last_index()` returned `0` before any emission | Changed to `self._steps.get(layer, 0) - 1` (`processor.py:176`); xfail removed and passing. |
 | **#11 (P1, 2026-11-27)** | `UmapProcessor.centroids_2d()` crashed on empty labels/points | Returned `np.empty((0, pts.shape[1]), dtype=np.float32)` when `ks.size == 0` (`processor.py:197-198`); xfail removed and passing. |
 | **#4 (CUDA) & #12 (2026-11-30)** | `UmapProcessor.process()` called `t.numpy()` without `.detach().cpu()`; `DisplacementFilter` retained autograd graphs | Switched to `t.detach().cpu().numpy()` (`processor.py:114`) and `.detach().clone()` (`filter.py:22, 37`). |
+
+
+---
+
+## Archived 2026-12-06 (v0.2.0)
+
+- #12: `DisplacementFilter` stores `value.detach().clone()` (no retained graphs).
+- #3: `OverallProcessor` reduces keys of different shape/device to their own CPU mean; stores detached clones under a lock.
+- #4: `UmapProcessor` uses `.detach().cpu().numpy()`.
+- `DisplacementFilter` is not orphaned: used by AtlasCompose (`PositionsPlugin`).
+- Exports: `stats/__init__.py` lazy (no `cuml`/`cupy` at import), exports `REDUCERS`/`PROCESSORS`; `_after_drain` marked `noqa: B027`; unused loggers removed from `processor.py`/`stream.py`.

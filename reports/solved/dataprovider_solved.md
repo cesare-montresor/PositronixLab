@@ -39,3 +39,13 @@
 - **Runtime `assert`:** Replaced `assert self._synthetic is not None` with explicit `RuntimeError` in `cvr_simclr_dataprovider.py:207`.
 - **`warnings.warn` `stacklevel` (v0.1.3 C8 / `B028`):** Added `stacklevel=2` in `higgs_dataprovider.py:403`.
 - **`getattr` constant (`B009`):** Replaced `getattr(ds, "targets"/"y")` with direct attribute access in `class_removal_dataprovider.py:25-30`.
+
+
+---
+
+## Archived 2026-12-06 (v0.2.0)
+
+- B8 remaining: `DataProvider.seed` is a plain `int` (default 42, no `None` fallback to global RNG); `ClassRemovalDataProvider`/`CVRSimCLRDataProvider` now warn when `dataset_test` aliases `dataset_val`.
+- E2: `pandas`/`requests` imported lazily inside the download/load functions (`higgs`, `scan`, `math`).
+- F: no `print()` left in `higgs_dataprovider.py`; `zip(..., strict=False)` explicit; `pickle.load` trusted-file warning in `syneval_oddoneout_dataprovider.py` docstring.
+- CUDA fork heuristic narrowed: `default_worker_start_method()` picks `fork` only on Linux with CUDA uninitialised.

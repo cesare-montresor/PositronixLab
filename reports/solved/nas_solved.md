@@ -19,3 +19,12 @@
 | **#9 (P1, 2026-11-27)** | `TrialPipeline.extract_metrics()` converted `bool` to `float`, crashed on `(mean, None)`, dropped numpy/torch scalars | Skips `bool`, handles `(mean, None)` → `float(mean)`, and unwraps `.item()` scalars (`trial_pipeline.py:112-130`); xfail removed. |
 | **#2 (High, 2026-11-27)** | Unbounded retry loop in `Experiment.run()` on persistent trial failures | Added `max_consecutive_failures: int \| None = 10` circuit breaker to `Experiment.__init__` and `Experiment.run()` (`experiment.py`). |
 | **#5 & #6 (Med, 2026-11-30)** | `_current_concurrency()` init-budget mismatch; `TrialPipeline.execute()` lost per-plugin errors after `wait()` called `shutdown()` | Stored resolved `max(5, parallel_init)` on `self.initialization_budget` (`experiment.py:205`) and fell back to `self._last_errors` in `TrialPipeline.execute()` (`trial_pipeline.py:177, 186`). |
+
+
+---
+
+## Archived 2026-12-06 (v0.2.0)
+
+- #11 (part): `reconcile_running` validated in `Experiment.__init__`; `get_best()` no longer creates empty trial dirs (`_trial_dir(create=False)`).
+- v0.1.3 E5: `ax.*` imports guarded with a `pip install 'positronixlab[nas]'` hint.
+- Design: private `client._experiment` access centralised in `_ax_experiment()` (documented); `warm_start_from()` is idempotent (skips parameters already COMPLETED).

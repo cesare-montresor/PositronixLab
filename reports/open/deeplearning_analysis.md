@@ -1,29 +1,10 @@
 # `positronixlab/deeplearning` — Open Issues Analysis
 
-> **Status (2026-11-27):** **33 passed, 0 xfailed, 0 failed** (`tests/deeplearning/`).
-> **Solved issues archive:** Resolved B1–B9, standalone `TrainConfig` compatibility, and legacy cleanup moved to [solved/deeplearning_solved.md](file:///home/cesare/Projects/PositronixLab/reports/solved/deeplearning_solved.md).
+> **Status (2026-12-06, v0.2.0):** trimmed to still-open items after re-checking the code. Resolved items: [solved/deeplearning_solved.md](../solved/deeplearning_solved.md).
 
 ---
 
-## 1. Open Bugs & Defects
+## Open Design Notes
 
-### Medium Severity
-
-1. **Eager `PipelineConfig` import couples `deeplearning` to `parallelazy`**
-   - **Location:** `deeplearning_base.py:9`, `__init__.py:1-12`
-   - **Details:** `__init__.py` eagerly imports `torch`, `sklearn`, `tqdm.asyncio`, and `PipelineConfig` (`parallelazy`).
-
-### Low Severity
-
-2. **`DeeplearningTrain.on_*()` does not validate `phase` values (B8 remaining):** `deeplearning_train.py:81-110` — typos like `phase="validation"` silently register nothing.
-3. **`inference()` `(N, 1)` target broadcast & `eval()` mode leak on exception (B10):** `deeplearning_train.py:193, 227-228` — `y == y_hat_cls` broadcasts `(N, 1) == (N,)` to `(N, N)`; `self.model.train()` not wrapped in `try/finally`.
-4. **Unhandled batch arity, `sanity_check()` error order, `evaluate()` return annotation (B11):** `deeplearning_base.py:73-77`, `deeplearning_train.py:117-127`, `deeplearning_eval.py:58, 71` (`-> dict` vs `list`).
-
----
-
-## 2. Open Design & Hygiene Issues
-
-- **Config drift:** `TrainConfig` duplicates `epochs` and `train_epochs`, neither read by `DeeplearningTrain.train()`.
-- **Unused constructor state & unweighted epoch average:** `DeeplearningBase.dataloader`/`draft` stored but unused; `process_epoch()` averages batches unweighted instead of sample-weighted; `_epoch_did_end` passes `Counter` instead of `dict`; `model.device` assumed.
-- **Silent early-stopping mismatch:** `add_early_stopping(metric="loss")` silently never fires if metric name differs (e.g. `"ce_loss"`).
-- **Hygiene:** 5 `print()` calls in library code; `tqdm.asyncio` imported in sync code.
+- **Unused constructor state:** `DeeplearningBase.dataloader` is stored but never read (`process_epoch` takes its loader argument).
+- **Unweighted epoch average:** `process_epoch()` divides summed batch metrics by the batch count, not by samples (biased when the last batch is partial, i.e. `drop_last=False`).

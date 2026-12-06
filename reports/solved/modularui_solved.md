@@ -25,3 +25,12 @@
 | **#9 (2026-11-30)** | `_render_vars` never cleared stale vars after `ui.reset()` | Always renders `self.vars.render(snapshot)` (`layouts.py:177-180`). |
 | **#14 (`add_spaceloss_point`, 2026-11-30)** | Dict of CUDA `torch.Tensor`s crashed `np.asarray` | Iterates `values.items()` directly into `add_point` (`modularui.py:293-298`). |
 | **#17 (2026-11-30)** | `ModularUI.stop()` did not close server socket or clear `server`/`server_thread` | Calls `server.server_close()` and resets both attributes to `None` (`modularui.py:161-169`). |
+
+---
+
+Archived 2026-12-06 (v0.2.0)
+
+- **E5 (v0.1.3)**: `modularui/__init__.py` lazy exports raise `ImportError` with `pip install 'positronixlab[ui]'`.
+- **Dead code**: `UILocks.spaceloss`, `ModularUI.reloader`, `DashboardLayout.all_panels`, `PLOTS_SPACELOSS_KEYS`, unused imports/loggers removed; `docks.py` docstring no longer points to `assets/dashboard.css`.
+- **Defensive copies**: observed-layer accessors copy under the lock; position frames read atomically (`get_position_frame`).
+- **`get_training_groups`**: merges live series with the `metrics_history` fallback without truncation.
