@@ -1,4 +1,6 @@
-
+import contextlib
+import logging
+from collections.abc import Iterator
 from typing import Literal
 
 #from fast_pytorch_kmeans import KMeans, MultiKMeans
@@ -12,14 +14,37 @@ from sklearn.metrics import silhouette_score
 #from faiss import SuperKMeans as FAISS_KMeans
 from positronixlab.utils.utils import suppress_output
 
+logger = logging.getLogger(__name__)
+
+
+DEFAULT_FAISS_THREADS = 4
+
+
+@contextlib.contextmanager
+def faiss_omp_threads(n_threads: int | None) -> Iterator[None]:
+    """Cap FAISS's OpenMP threads for the calling thread, restoring the previous value.
+
+    FAISS defaults to every logical CPU; on the small matrices clustered here (N = 64..8192
+    units, D <= 64) the OpenMP barriers dominate (measured 62-975x slowdowns at 32 threads).
+    FAISS K-Means centroids and labels are bit-identical across thread counts. ``None`` or a
+    non-positive value leaves the setting untouched.
+    """
+    if n_threads is None or n_threads <= 0:
+        yield
+        return
+    prev = faiss.omp_get_max_threads()
+    faiss.omp_set_num_threads(min(int(n_threads), prev))
+    try:
+        yield
+    finally:
+        faiss.omp_set_num_threads(prev)
+
 
 class ModularClusterKmeans:
     """
     Modular clustering with adaptive K selection via silhouette score.
     Supports both Euclidean and cosine (spherical) distance metrics.
     """
-    EPS = 1e-8
-    
     def __init__(
         self,
         metric: Literal['euclidean', 'cosine'] = 'cosine',
@@ -32,6 +57,7 @@ class ModularClusterKmeans:
         verbose: bool = False,
         precompute_distances: bool = True,
         silhouette_sample_size: int | None = None,
+        faiss_threads: int | None = DEFAULT_FAISS_THREADS,
     ):
         """
         Args:
@@ -39,11 +65,14 @@ class ModularClusterKmeans:
             k_min: Minimum K to try (default: sqrt(n/2))
             k_max: Maximum K to try (default: sqrt(2n))
             max_iter: Maximum iterations per run
-            tol: Convergence tolerance
+            tol: Accepted for API compatibility and stored; unused (FAISS K-Means runs
+                a fixed ``max_iter`` iterations and has no convergence tolerance)
             n_init: Number of random initializations
             device: torch device
             verbose: Print progress
             precompute_distances: Whether to precompute distances for efficiency
+            faiss_threads: Cap on FAISS OpenMP threads during each fit (default 4;
+                ``None`` keeps FAISS's default of all logical CPUs). Results do not depend on it.
         """
         self.metric = metric
         self.k_min = k_min
@@ -55,6 +84,7 @@ class ModularClusterKmeans:
         self.verbose = verbose
         self.precompute_distances = precompute_distances
         self.silhouette_sample_size = silhouette_sample_size
+        self.faiss_threads = faiss_threads
         
         
         self.centroids: torch.Tensor | None = None
@@ -69,9 +99,15 @@ class ModularClusterKmeans:
     
     def _compute_k_range(self, n: int) -> tuple[int, int]:
         """Compute heuristic K range based on dataset size."""
-        k_min = self.k_min or max(2, int(n ** 0.5 / 2))
-        k_max = self.k_max or min(int((2 * n) ** 0.5), n // 2)
-        return max(2, k_min), min(k_max, n - 1)
+        if n < 2:
+            return 1, 1
+        k_min = self.k_min if self.k_min is not None else max(2, int(n ** 0.5 / 2))
+        k_max = self.k_max if self.k_max is not None else min(int((2 * n) ** 0.5), n // 2)
+        k_max = min(k_max, n - 1)
+        k_min = max(2, k_min)
+        if k_max < 2:
+            return k_min, k_max  # k_min > k_max: fit() falls back to a single cluster
+        return min(k_min, k_max), k_max
     
     def _distance(self, x: torch.Tensor, y: torch.Tensor) -> torch.Tensor:
         """Compute pairwise distances between points and centroids."""
@@ -123,7 +159,7 @@ class ModularClusterKmeans:
         
         x_np = x.detach().cpu().numpy().astype('float32', copy=False)
         use_gpu = self.device.type == 'cuda' and hasattr(faiss, 'StandardGpuResources')
-        with suppress_output():
+        with suppress_output(), faiss_omp_threads(self.faiss_threads):
             kmeans = FAISS_KMeans(
                 d=x_np.shape[1], 
                 k=k, 
@@ -135,8 +171,8 @@ class ModularClusterKmeans:
             )
             
             kmeans.train(x_np)
+            _, labels_arr = kmeans.assign(x_np)
 
-        _, labels_arr = kmeans.assign(x_np)
         labels = torch.as_tensor(labels_arr, dtype=torch.long, device=self.device)
         centroids = torch.from_numpy(kmeans.centroids).to(self.device)
         return centroids, labels
@@ -151,7 +187,7 @@ class ModularClusterKmeans:
         self.silhouette_scores[k] = score
         
         if self.verbose:
-            print(f"K={k}: silhouette={score:.4f},")
+            logger.info(f"K={k}: silhouette={score:.4f},")
         
         # Update best
         if self.best_k is None or score > self.silhouette_scores[self.best_k]:
@@ -223,7 +259,7 @@ class ModularClusterKmeans:
         k_min, k_max = self._compute_k_range(n)
         
         if self.verbose:
-            print(f"Adaptive search for K in [{k_min}, {k_max}]")
+            logger.info(f"Adaptive search for K in [{k_min}, {k_max}]")
         
         self.silhouette_scores = {}
         self.best_k = None
@@ -252,8 +288,8 @@ class ModularClusterKmeans:
         
         if self.verbose:
             best_score = self.silhouette_scores[self.best_k] if self.best_k is not None else -1.0
-            print(f"\nBest K: {self.best_k} (silhouette={best_score:.4f})")
-            print(f"Evaluated {len(self.silhouette_scores)}/{k_max - k_min + 1} K values")
+            logger.info(f"Best K: {self.best_k} (silhouette={best_score:.4f})")
+            logger.info(f"Evaluated {len(self.silhouette_scores)}/{k_max - k_min + 1} K values")
         
         return self
     

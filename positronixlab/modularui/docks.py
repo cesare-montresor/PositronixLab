@@ -91,7 +91,7 @@ class DashboardLayout(Widget):
     """A clean, static CSS-Grid dashboard: a row of stat cards on top,
     a sidebar card and a main content card below. Fixed, sensible
     proportions — no dragging, no resizing. Reflows to a single column
-    on narrow screens via assets/dashboard.css."""
+    on narrow screens via assets/css/main.css."""
 
     TOP_AREAS = ["top-a", "top-b", "top-c"]
 
@@ -99,7 +99,6 @@ class DashboardLayout(Widget):
         self.top_panels = top_panels
         self.left_panel = left_panel
         self.main_panel = main_panel
-        self.all_panels = {p.panel_id: p for p in [*top_panels, left_panel, main_panel]}
 
     def render(self, state: dict | None = None):
         state = state or {}

@@ -14,6 +14,18 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+def resolve_model_device(model: nn.Module) -> torch.device:
+    """``model.device`` when defined (``BaseModel``), else the first parameter/buffer's device."""
+    device = getattr(model, "device", None)
+    if device is not None:
+        return torch.device(device)
+    for tensor in model.parameters():
+        return tensor.device
+    for tensor in model.buffers():
+        return tensor.device
+    return torch.device("cpu")
+
+
 class DeeplearningBase:
     
     def __init__(self, 
@@ -26,7 +38,7 @@ class DeeplearningBase:
         self.config = config
         
         self.model = model
-        self.device: Any = model.device
+        self.device: Any = resolve_model_device(model)
         self.dataloader = dataloader
 
         self.task = getattr(config, "task", None)
@@ -69,11 +81,14 @@ class DeeplearningBase:
                 
         self.model.train(self.is_training)
         
-        if len(data_batch) == 2: # standard case: x, y
+        if len(data_batch) == 2:  # standard case: x, y
             x, y = data_batch
-        elif len(data_batch) == 3: # data track index for continual learning downstram tasks
-            x, y, idx = data_batch
-
+        elif len(data_batch) == 3:  # (x, y, idx) from IndexedDataset for continual learning
+            x, y, _idx = data_batch
+        else:
+            raise ValueError(
+                f"Expected a batch of (x, y) or (x, y, idx), got {len(data_batch)} elements."
+            )
 
         x = x.to(device=self.device)
         y = y.to(device=self.device)
@@ -141,7 +156,7 @@ class DeeplearningBase:
                 if draft:
                     draft_batches -= 1
                     if draft_batches <= 0:
-                        print('Draft train: Early breaking.')
+                        logger.info("Draft train: early breaking.")
                         break
 
 

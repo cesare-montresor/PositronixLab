@@ -59,7 +59,6 @@ class TestUILocksAndHelpers:
             locks.model_graph,
             locks.stats,
             locks.metrics,
-            locks.spaceloss,
             locks.positions,
             locks.observed_layers,
         ]

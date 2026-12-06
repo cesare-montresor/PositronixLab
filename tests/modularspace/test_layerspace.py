@@ -77,13 +77,12 @@ def test_layerspace_conditional_overrides_skip_zero_weight_terms():
         contrast_method="distance_linear",
         loss_cluster=0.0,
         loss_sigreg=0.0,
-        loss_centers=0.5,
         loss_batch=0.25,
     )
     losses, _, _ = space.process_activations("layer_0", torch.randn(12, 20))
 
     assert "loss_global" in losses
-    assert "loss_centers" in losses
+    assert "loss_centers" not in losses
     assert "loss_batch" in losses
     assert "loss_cluster" not in losses
     assert "loss_sigreg" not in losses

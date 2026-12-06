@@ -1,4 +1,4 @@
-"""Unit tests for ModelLoader.save/load_bundle, ModularObserver generalization,
+"""Unit tests for ModelLoader.save/load_bundle,
 3D sequence reducers, AtlasDiscoverer decoupled attribution, and ModularityBenchmark."""
 
 from __future__ import annotations
@@ -11,13 +11,10 @@ import torch
 import torch.nn as nn
 
 from positronixlab.baselines import (
-    MASKABLE_LAYER_TYPES,
     CsordasGumbelDiscoverer,
     DataProviderLoader,
     ModelLoader,
 )
-from positronixlab.modularobserver.modularobserver import ModularObserver
-from positronixlab.pipeline import PipelineConfig
 from positronixlab.spacemath.reducers import get_reducer
 from positronixlab.tasks import (
     AtlasDiscoverer,
@@ -32,25 +29,6 @@ def test_sequence_reducers_3d():
     for name in ("linear", "seq_mean", "seq_max", "seq_cls", "seq_energy"):
         out = get_reducer(name)(x)
         assert out.shape == (4, 16), f"Reducer {name} returned {out.shape}"
-
-
-def test_modular_observer_supports_conv_and_target_layers():
-    model = nn.Sequential(
-        nn.Conv2d(3, 8, kernel_size=3, padding=1),
-        nn.ReLU(),
-        nn.Flatten(),
-        nn.Linear(8 * 8 * 8, 4),
-    )
-    obs = ModularObserver(
-        config=PipelineConfig(),
-        model=model,
-        observable_types=MASKABLE_LAYER_TYPES,
-    )
-    obs.map(torch.randn(2, 3, 8, 8))
-    names = obs.layer_names()
-    assert "0" in names and "3" in names
-    obs.clear()
-    assert obs.hooks == {}
 
 
 def test_model_loader_save_and_load_bundle(tmp_path: Path):

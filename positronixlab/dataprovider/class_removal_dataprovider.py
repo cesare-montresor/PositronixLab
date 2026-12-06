@@ -7,6 +7,7 @@ corresponding evaluation matrix specification.
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 import torch
@@ -18,6 +19,8 @@ from positronixlab.dataprovider.dataprovider import (
     DataProvider,
     SubtaskSplit,
 )
+
+logger = logging.getLogger(__name__)
 
 
 def _extract_labels(ds: Dataset) -> list[int]:
@@ -60,9 +63,12 @@ class ClassRemovalDataProvider(
 
             provider = DataProviderFactory.create(base_dataset, batch_size=batch_size, **kwargs)
         if provider is not None:
-            dataset_train = dataset_train or provider.dataset_train
-            dataset_val = dataset_val or provider.dataset_val
-            dataset_test = dataset_test or provider.dataset_test
+            if dataset_train is None:
+                dataset_train = provider.dataset_train
+            if dataset_val is None:
+                dataset_val = provider.dataset_val
+            if dataset_test is None:
+                dataset_test = provider.dataset_test
             if num_classes is None:
                 num_classes = provider.num_classes
 
@@ -73,6 +79,12 @@ class ClassRemovalDataProvider(
             )
 
         super().__init__(name=name, batch_size=batch_size, **kwargs)
+        if dataset_test is None:
+            logger.warning(
+                "%s: no test split available; every subtask's test split aliases "
+                "its validation split (test metrics are validation metrics).",
+                name,
+            )
 
         train_labels = _extract_labels(dataset_train)
         val_labels = _extract_labels(dataset_val)
@@ -100,7 +112,7 @@ class ClassRemovalDataProvider(
             name="all",
             dataset_train=dataset_train,
             dataset_val=dataset_val,
-            dataset_test=dataset_test or dataset_val,
+            dataset_test=dataset_test if dataset_test is not None else dataset_val,
             **split_kw,
         )
 

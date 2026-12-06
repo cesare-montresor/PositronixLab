@@ -145,12 +145,8 @@ with MyPipeline(cfg, opts) as pipe:
 
 ---
 
-## 4. Choosing Between `PipelineConfigV1`, `PipelineConfigV2`, and Composable Mixins
+## 4. Choosing a Config
 
-| Config Class | When to Use |
-|---|---|
-| `BaseConfig` + domain mixins (`DataConfig`, `TrainConfig`, `MetaModelConfig`, `LayerSpaceConfig`, `TrialConfig`) | **Preferred for new code & NAS experiments.** Modular, zero unused fields, full autocomplete. |
-| `PipelineConfigV1` | Legacy `ModularSpace` (V1) runs that expect `modular_space_loss_centers` / `modular_space_loss_alignment`. |
-| `PipelineConfigV2` | Flat Ax sweeps targeting `LayerSpace` + composable `SpaceStep` stages (`modular_space_scoring`, `modular_space_contrast`, `modular_space_loss_sigreg`, etc.). |
+Use `BaseConfig` + domain mixins (`DataConfig`, `TrainConfig`, `MetaModelConfig`, `LayerSpaceConfig`, `TrialConfig`) for all new code and NAS experiments. `PipelineConfigV2` was removed (2026-12-06); `PipelineConfigV1` survives only at its full path (`pipeline.pipeline_config_v1`) for the retired `ModularSpace` / `AtlasCheck`.
 
 See [`examples/pipeline/example_pipeline_config.py`](file:///home/cesare/Projects/PositronixLab/examples/pipeline/example_pipeline_config.py) for a runnable end-to-end configuration example.

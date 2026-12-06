@@ -1,8 +1,7 @@
 """
 Cluster identity tracking for modular overspace.
 
-This module is a cleaned-up implementation of the logic in
-``custertracking.example.py``. It keeps a stable outer-space position for
+This module (prototyped in ``examples/modularspace/example_custertracker.py``) keeps a stable outer-space position for
 each cluster identity while handling the common transitions between
 successive clusterings.
 

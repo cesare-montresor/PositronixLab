@@ -38,7 +38,7 @@ import torch.nn as nn
 from positronixlab.modelprobe import ModelProbe, UnboundedPolicy, make_2d_reducer
 from positronixlab.modularcluster.labels import cluster_ids as real_cluster_ids
 from positronixlab.spacemath.scoring import get_scorer
-from positronixlab.spacemath.spacemath import ActivationType
+from positronixlab.spacemath.types import ActivationType
 from positronixlab.tasks.discoverer import unpack_batch
 from positronixlab.tasks.masks import MaskApplier, SubnetworkMask
 

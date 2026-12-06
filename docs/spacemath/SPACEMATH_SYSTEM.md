@@ -34,7 +34,7 @@ All stages are registry-backed so experiment configurations (e.g., `PipelineConf
 | `SpaceType.COSINE` (`"cosine"`) | $x / \|x\|_2$ (unit hypersphere $S^{D-1}$) | $1 - \hat{x} \cdot \hat{y} \in [0, 2]$ | $\sqrt{D} \cdot (x / \|x\|_2)$ so $\mathrm{Cov} \approx I_D$ |
 | `SpaceType.EUCLIDEAN` (`"euclidean"`) | Identity $x$ | $\|x - y\|_2 \ge 0$ | Identity $x$ |
 
-- `SpaceType.normalize_name(name)` canonicalizes aliases (e.g., `"cos"` -> `"cosine"`, `"l2"` / `"euclid"` -> `"euclidean"`).
+- `SpaceType.normalize_name(name)` canonicalizes the exact aliases in `SpaceType.ALIASES` (case/whitespace-insensitive: `"cos"` -> `"cosine"`, `"euc"` / `"euclid"` / `"l2"` -> `"euclidean"`) and raises `ValueError` on anything else.
 - `distance_pairwise(x, y)` supports 2D `(M, D) x (U, D) -> (M, U)`, broadcast 3D `(bs, K, D) x (U, D) -> (bs, K, U)`, and batched 3D `(bs, K, D) x (bs, U, D) -> (bs, K, U)`.
 
 ### 2.2 Architecture Reducers (`reducers.py`)
@@ -44,7 +44,7 @@ Reducers collapse architecture-specific activations into per-unit scalar summari
 | Registry Key (`REDUCERS`) | Function | Input Shape | Behavior |
 | :--- | :--- | :--- | :--- |
 | `"linear"` | `reduce_linear` | `(bs, U)`, `(bs, T, U)`, or `(bs, ...)` | Identity for 2D; `mean(dim=1)` for 3D; flattens trailing dims for 4D+ |
-| `"conv_locality"` | `reduce_conv_locality` | `(bs, C)`, `(bs, C, L)`, or `(bs, C, H, W)` | Pass-through for 2D; L2 over `dim=2` for 3D; blend of per-channel L2 norm and local max-pool concentration for 4D |
+| `"conv_locality"` | `reduce_conv_locality` | `(bs, C)`, `(bs, C, L)`, `(bs, C, H, W)`, or `(bs, C, D, H, W)` | Pass-through for 2D; L2 over `dim=2` for 3D; blend of per-channel L2 norm and local max-pool (of `\|x\|`) concentration for 4D/5D |
 | `"conv_local_topk"` | `reduce_conv_local_topk` | `(bs, C)` or `(bs, C, ...)` (1D/2D/3D) | Local `avg_pool` patches (`spatial_radius`) $\to$ per-patch top-$N$ channels (`top_n` or `active_q`) $\to$ global aggregation with sublinear numerosity $\bar{P} \cdot n^\gamma$ (default $\gamma = 0.25$) |
 | `"conv_l2"` | `reduce_conv_l2` | `(bs, C, ...)` | Per-channel spatial L2 norm |
 | `"conv_mean_abs"` | `reduce_conv_mean_abs` | `(bs, C, ...)` | Per-channel spatial mean of `|x|` |
@@ -62,7 +62,7 @@ Reducers collapse architecture-specific activations into per-unit scalar summari
 
 | Registry Key (`SCORERS`) | Function | Thresholding / Scaling Rule |
 | :--- | :--- | :--- |
-| `"quantile"` | `score_quantile` | Per-sample `torch.quantile(values, active_q, interpolation="higher")`; supports `relu_zero_guard=False` to clamp threshold `>= eps` |
+| `"quantile"` | `score_quantile` | Per-sample `torch.quantile(values, active_q, interpolation="higher")` (computed bit-identically with `kthvalue`, no sort / 16M-element limit); supports `relu_zero_guard=False` to clamp threshold `>= eps` |
 | `"top_k"` | `score_top_k` | Fast per-sample `torch.topk`; K from `top_k_factor` via `relative_k` (between ⌈log₂ U⌉ and U/2), else the top `(1 - active_q)` fraction; supports `relu_zero_guard=False` |
 | `"zscore_row"` | `score_zscore_row` | Per-sample z-score across units mapped smoothly to `(-1, 1)` via `tanh(z / scale)` (`scale=2.0`) |
 | `"zscore_batch"` | `score_zscore_batch` | Per-unit z-score across the batch mapped smoothly to `(-1, 1)` via `tanh(z / scale)` (`scale=2.0`) |
@@ -114,7 +114,7 @@ Every contrastive function takes `(positions, w_on, w_off, scope_mask, ...)` and
 | `"simclr"` | Symmetric temperature-scaled ($\tau$) NT-Xent pulling active units to `centers_on` and inactive units to `centers_off`, averaged as $0.5 (\mathcal{L}_{\text{on}} + \mathcal{L}_{\text{off}})$ |
 | `"margin"` | Bounded hinge/triplet margin $\max(0,\; w_{\text{on}} \bar{d}_{\text{on}} - w_{\text{off}} \bar{d}_{\text{off}} + m)$ (default `space_type=SpaceType.EUCLIDEAN`, `margin=1.0`) preventing unbounded repulsion |
 
-The inner cores (`_distance_contrast_core`, `_softmax_ce_contrast_core`, `_simclr_contrast_core`, `_margin_contrast_core`) are decorated with `@torch_compile` (`torch.compile(mode="default")`, disableable via `POSITRONIXLAB_COMPILE=0`) and keep all tensor shapes static `(bs, K, U)`.
+The inner cores (`_distance_contrast_core`, `_softmax_ce_contrast_core`, `_simclr_contrast_core`, `_margin_contrast_core`) are decorated with `@torch_compile` (`torch.compile(mode="default")`, disableable via `POSITRONIXLAB_COMPILE=0`; calls on CPU tensors run eagerly unless `POSITRONIXLAB_COMPILE_CPU=1`) and keep all tensor shapes static `(bs, K, U)`.
 
 ### 2.6 Auxiliary Losses & SIGReg (`losses.py`, `sigreg.py`)
 
@@ -134,15 +134,16 @@ The inner cores (`_distance_contrast_core`, `_softmax_ce_contrast_core`, `_simcl
 - `sigreg_weak(pos, sketch_dim=64)`: Frobenius distance $\|\widehat{\mathrm{Cov}} - I_D\|_F$ (with optional random Gaussian projection when $D > \text{sketch\_dim}$).
 - `sigreg_strong(pos, sketch_dim=64)`: Sliced characteristic-function distance to $\mathcal{N}(0, I_D)$ integrated over $t \in [-5, 5]$ via trapezoidal quadrature.
 
-### 2.7 Shared Utilities (`common.py`) & Legacy API (`spacemath.py`)
+### 2.7 Shared Utilities (`common.py`), Type Enums (`types.py`) & Retired API (`spacemath.py`)
 
-- `common.py` provides `zclamp`/`zclamp_`, `spow`/`spow_` (also monkey-patched onto `torch.Tensor`), module predicates (`is_linear`, `is_conv`, `is_layer`, `is_activation`), `torch.compile` decorators (`torch_compile`, `staticmethod_compile`, `classmethod_compile` — disabled when `POSITRONIXLAB_COMPILE=0`), `clear_torch_compile_cache`, and `effective_rank(positions)` (spectral effective rank $\exp(H(\sigma_{\text{norm}}))$ of centered 2D embeddings for detecting collapse). Importing `common.py` sets `torch.set_float32_matmul_precision('high')`.
-- `spacemath.py` retains legacy v1 `SpaceMath`, `LayerType`, and `ActivationType` for backward compatibility with `ModularSpace`, `ModularObserver`, and `tasks/compositionality`. New code should prefer the v2 primitives.
+- `common.py` provides `zclamp`/`zclamp_`, `spow`/`spow_` (plain functions, also exported from `positronixlab.spacemath`; `torch.Tensor` is not patched), module predicates (`is_linear`, `is_conv`, `is_layer`, `is_activation`), `torch.compile` decorators (`torch_compile`, `staticmethod_compile`, `classmethod_compile` — disabled when `POSITRONIXLAB_COMPILE=0`), `clear_torch_compile_cache`, and `effective_rank(positions)` (spectral effective rank $\exp(H(\sigma_{\text{norm}}))$ of centered 2D embeddings for detecting collapse). Importing it has no global side effects: call `set_fast_matmul("high")` (exported from `positronixlab.spacemath`) at application startup to opt in to TF32 matmuls.
+- `types.py` holds `LayerType` and `ActivationType` (exported from `positronixlab.spacemath`; `spacemath.spacemath` re-exports them for old imports).
+- `spacemath.py` keeps the retired v1 `SpaceMath` class for the record (not exported; import by full path). Only the retired `modularspace/modularspace.py` and `tasks/compositionality/` use it.
 
 ---
 
 ## 3. Known Caveats
 
 See [`reports/open/spacemath_analysis.md`](file:///home/cesare/Projects/PositronixLab/reports/open/spacemath_analysis.md) for the full defect audit. Key operational notes:
-- `contrast_*` functions trigger `torch.compile` on first call unless `POSITRONIXLAB_COMPILE=0` is set; in read-only-home environments, set `TRITON_CACHE_DIR` and `TORCHINDUCTOR_CACHE_DIR` to a writable directory (e.g., `/tmp`).
+- `contrast_*` functions trigger `torch.compile` on their first non-CPU call unless `POSITRONIXLAB_COMPILE=0` is set (CPU calls stay eager unless `POSITRONIXLAB_COMPILE_CPU=1`); in read-only-home environments, set `TRITON_CACHE_DIR` and `TORCHINDUCTOR_CACHE_DIR` to a writable directory (e.g., `/tmp`).
 - Keep `loss_sigreg_centers` and `loss_vicreg_centers` outside compiled regions because `centers[mixed > 0]` has data-dependent shape.

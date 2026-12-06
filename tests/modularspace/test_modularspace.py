@@ -3,11 +3,11 @@ import torch
 
 pytest.importorskip(
     "parallelazy",
-    reason="ModularSpace imports PipelineConfig at top-level (modularspace.py:8), which requires parallelazy",
+    reason="retired ModularSpace test; PipelineConfig import path requires parallelazy",
 )
 
-from positronixlab.modularspace import ModularSpace
-from positronixlab.pipeline import PipelineConfigV1
+from positronixlab.modularspace.modularspace import ModularSpace
+from positronixlab.pipeline.pipeline_config_v1 import PipelineConfigV1
 
 
 def _make_layers(num_cus: int = 16):

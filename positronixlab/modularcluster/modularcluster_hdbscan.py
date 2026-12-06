@@ -30,6 +30,7 @@ monotone function of cosine distance (||a - b||^2 = 2 (1 - cos(a, b)) for unit v
 
 from __future__ import annotations
 
+import logging
 from typing import Literal
 
 import numpy as np
@@ -38,6 +39,9 @@ import torch.nn.functional as F
 from sklearn.metrics import silhouette_score
 
 from positronixlab.modularcluster.labels import NOISE_LABEL
+
+logger = logging.getLogger(__name__)
+
 
 HdbscanBackend = Literal["sklearn", "hdbscan"]
 HDBSCAN_BACKENDS: tuple[HdbscanBackend, ...] = ("sklearn", "hdbscan")
@@ -219,7 +223,7 @@ class ModularClusterHDBSCAN:
         self.silhouette_scores = {k: score}
         self.noise_fraction = float((~clustered).float().mean())
         if self.verbose:
-            print(
+            logger.info(
                 f"HDBSCAN[{self.backend}] K={k} noise={self.noise_fraction:.3f} "
                 f"silhouette={score:.4f} (min_cluster_size={mcs}, min_samples={ms})"
             )

@@ -3,17 +3,17 @@
 Full details, evidence and file:line references for every item ID: [reports/open/SOTA_fidelity_audit.md](reports/open/SOTA_fidelity_audit.md).
 Original code: `libs/are_neural_nets_modular/` (Csordás), `libs/Compositional_Subnetworks/` (Lepori), NeuroSurgeon 0.1.0 PyPI copy in `.venv/lib64/python3.12/site-packages/NeuroSurgeon`.
 
-Already fixed in `52afa07`: P1–P5, L1, L2, L5, N1, N3–N5 (protocol, controls, mask export).
+Already fixed in `52afa07`: P1–P5, L1, L2, L5, N1, N3–N5 (protocol, controls, mask export); archived in [reports/solved/SOTA_fidelity_audit_solved.md](reports/solved/SOTA_fidelity_audit_solved.md).
 
 ## Before trusting any numbers
-- [ ] Re-run AtlasCompose head-to-heads: `randomly_sampled` / `complement_sampled` for unit masks changed (whole units now), and pre-`52afa07` results used leaky/under-trained baselines.
+- [ ] Re-run AtlasCompose head-to-heads: `randomly_sampled` / `complement_sampled` for unit masks changed (whole units now), and pre-`52afa07` results used leaky/under-trained baselines. Extend to multi-architecture runs (MLP `TupleArithmetic`, CNN `CIFAR-10` / CVR ResNet50, Transformer CVR ViT / SynEval BERT-small / SCAN).
 - [ ] `examples/tasks/example_atlas_vs_sota.py` uses its own short budgets (Csordás shows 0 % sparsity): raise to paper budgets or label it a smoke demo.
 
 ## Csordás et al. (ICLR 2021) — `positronixlab/baselines/csordas/`
 - [ ] **C1** Paper data/model config: 2 digits, per-digit CE (`target_mode="digits"`), 1M train samples, batch 128, MLP 800-800-256 / 2000×4. Registry wrappers default to 1 digit / integer / 4096 samples (`baselines/csordas/datasets.py:275-376`, `loader.py:266-269`); integer-mode tuple `full` only predicts tuple 0 (`dataprovider/tuple_arithmetic_dataprovider.py:143-145`).
 - [ ] **C2** Default to step budget (`max_steps=20000`) in the discoverer itself, not only the CLI.
 - [ ] **C3** Bias / LayerNorm masking flag (orig `bias_no_mask`, `main.py:21`, `task.py:120-123`); needed for CIFAR class removal, permuted MNIST, LSTM tuple.
-- [ ] **C4** LSTM: not masked at all (`nn.LSTM` not in `MASKABLE_LAYER_TYPES`, `baselines/base.py:31`) and no recurrent interface (orig repeats input 3 steps, `interfaces/recurrent/add_mul.py:11-16`). Decide: port or drop.
+- [ ] **C4** LSTM: not masked at all (`nn.LSTM` not in `MASKABLE_LAYER_TYPES`, `utils/layers.py`) and no recurrent interface (orig repeats input 3 steps, `interfaces/recurrent/add_mul.py:11-16`). Decide: port or drop.
 - [ ] **C5** Transformer: `in_proj_weight` + LayerNorm unmasked, output proj not tied to embedding, no teacher forcing (`models.py:322-323`), DM-math 8 mask samples. Decide: port or drop.
 - [ ] **C6** CIFAR class removal `keep_last_layer` + masked mask-0 reference (orig `cifar10_class_removal.py:31-51`).
 - [ ] **C7** Feed-forward tuple: one pass per tuple with the other zeroed (orig `interfaces/feedforward/tuple_arithmetic.py:55-65`).
@@ -37,4 +37,5 @@ Already fixed in `52afa07`: P1–P5, L1, L2, L5, N1, N3–N5 (protocol, controls
 
 ## Shared
 - [ ] **P6** `drop_last=True` on eval loaders drops remainder of small probe sets.
+- [ ] Lepori "pre-pruned" control (mask discovered on a randomly pruned model) next to `UntrainedModelBaseline`.
 - [ ] **L1 (rest)** Untrained control: torchvision/HF-style re-init instead of `reset_parameters()`, and 3 seeds.

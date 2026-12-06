@@ -12,7 +12,7 @@ import torch
 import torch.nn as nn
 from torch.utils.data import DataLoader, TensorDataset
 
-from positronixlab.pipeline import PipelineConfigV1
+from positronixlab.pipeline.pipeline_config_v1 import PipelineConfigV1
 from positronixlab.tasks.compositionality.atlas_check import AtlasCheck
 from positronixlab.tasks.compositionality.compositionality import CompositionalityCheck
 from positronixlab.tasks.compositionality.weightmask_check import (

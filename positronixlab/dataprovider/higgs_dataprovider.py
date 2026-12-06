@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import gzip
+import logging
 import shutil
 import warnings
 from collections.abc import Sequence
@@ -24,6 +25,8 @@ from positronixlab.dataprovider.dataprovider import (
     apply_transform,
     resolve_data_root,
 )
+
+logger = logging.getLogger(__name__)
 
 
 class _HIGGSPoolDataset(Dataset):
@@ -302,7 +305,7 @@ def _load_or_build_npy(root: str | Path) -> tuple[torch.Tensor, torch.Tensor]:
 
         import pandas as pd
 
-        print(f"Converting {processed_file} -> {npy_file} (one-time)...")
+        logger.info("Converting %s -> %s (one-time)...", processed_file, npy_file)
         columns = ["label"] + [f"feature_{i}" for i in range(28)]
         df = pd.read_csv(processed_file, names=columns)
         data = df.values.astype(np.float32)
@@ -330,8 +333,8 @@ def _download(raw_file: Path, processed_file: Path) -> None:
     url = "https://archive.ics.uci.edu/ml/machine-learning-databases/00280/HIGGS.csv.gz"
     tmp_file = raw_file.with_suffix(".csv.gz.tmp")
 
-    print(f"Downloading HIGGS dataset to {raw_file}...")
-    print("Warning: this is ~2.8GB compressed, ~7.5GB uncompressed.")
+    logger.info("Downloading HIGGS dataset to %s...", raw_file)
+    logger.warning("HIGGS download is ~2.8GB compressed, ~7.5GB uncompressed.")
 
     import requests
 
@@ -343,13 +346,13 @@ def _download(raw_file: Path, processed_file: Path) -> None:
                     f.write(chunk)
     tmp_file.rename(raw_file)
 
-    print("Decompressing...")
+    logger.info("Decompressing %s...", raw_file)
     tmp_csv = processed_file.with_suffix(".csv.tmp")
     with gzip.open(raw_file, "rb") as f_in, open(tmp_csv, "wb") as f_out:
         shutil.copyfileobj(f_in, f_out)
     tmp_csv.rename(processed_file)
 
-    print("Download complete!")
+    logger.info("HIGGS download complete.")
 
 
 class HIGGSDataset(Dataset):

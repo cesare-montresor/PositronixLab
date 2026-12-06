@@ -162,7 +162,7 @@ Experiment(
 
 Key methods:
 - **`run(n_trials: int, fixed_parameters: dict[str, Any] | None = None)`**: Runs (or resumes) until `n_trials` trials reach `COMPLETED`, `ABANDONED`, or `EARLY_STOPPED`, exporting `summary.csv` after each batch and `best/` on finish. Tracks consecutive failed trials across batches (resetting to `0` whenever any trial in a batch reaches `COMPLETED`, otherwise adding `len(trials_batch)`) and raises `RuntimeError` if `max_consecutive_failures` is reached (`None` disables the guard).
-- **`warm_start_from(prior_db_path: str, prior_experiment_name: str, filter_fn=None) -> int`**: Attaches completed trials from another SQLite Ax experiment as warm-start observations.
+- **`warm_start_from(prior_db_path: str, prior_experiment_name: str, filter_fn=None) -> int`**: Attaches completed trials from another SQLite Ax experiment as warm-start observations. Idempotent: prior trials whose parameters already match a COMPLETED trial here are skipped.
 - **`get_best(use_model_predictions: bool = False)`**: Dispatches to `get_pareto_frontier()` for multi-objective (`"," in objective`) or `get_best_parameterization()` for single-objective.
 - **`export_summary() -> str`**: Writes `<exp_dir>/summary.csv`.
 - **`export_best(use_model_predictions: bool = False)`**: Writes `<exp_dir>/best/trial_NNN.yaml` and `best_summary.json`.

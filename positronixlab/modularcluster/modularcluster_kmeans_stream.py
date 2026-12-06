@@ -1,3 +1,4 @@
+import logging
 from typing import Literal
 
 import numpy as np
@@ -6,7 +7,14 @@ import torch.nn.functional as F
 from faiss import Kmeans as FAISS_KMeans
 from sklearn.metrics import silhouette_score
 
+from positronixlab.modularcluster.modularcluster_kmeans import (
+    DEFAULT_FAISS_THREADS,
+    faiss_omp_threads,
+)
 from positronixlab.utils.utils import suppress_output
+
+logger = logging.getLogger(__name__)
+
 
 
 class ModularClusterKmeansStream:
@@ -22,8 +30,6 @@ class ModularClusterKmeansStream:
     the last converged centroids as FAISS's init_centroids, which is the core
     mechanism that makes warm-starting actually cheap.
     """
-    EPS = 1e-8
-
     def __init__(
         self,
         metric: Literal['euclidean', 'cosine'] = 'cosine',
@@ -36,6 +42,7 @@ class ModularClusterKmeansStream:
         verbose: bool = False,
         precompute_distances: bool = True,
         silhouette_sample_size: int | None = None,
+        faiss_threads: int | None = DEFAULT_FAISS_THREADS,
     ):
         """
         Args:
@@ -43,11 +50,14 @@ class ModularClusterKmeansStream:
             k_min: Minimum K to try (default: sqrt(n/2))
             k_max: Maximum K to try (default: sqrt(2n))
             max_iter: Maximum iterations per run (used unless overridden per-call)
-            tol: Convergence tolerance
+            tol: Accepted for API compatibility and stored; unused (FAISS K-Means runs
+                a fixed number of iterations and has no convergence tolerance)
             n_init: Number of random initializations
             device: torch device
             verbose: Print progress
             precompute_distances: Whether to precompute distances for efficiency
+            faiss_threads: Cap on FAISS OpenMP threads during training (default 4;
+                ``None`` keeps FAISS's default). Results do not depend on it.
         """
         self.metric = metric
         self.k_min = k_min
@@ -59,6 +69,7 @@ class ModularClusterKmeansStream:
         self.verbose = verbose
         self.precompute_distances = precompute_distances
         self.silhouette_sample_size = silhouette_sample_size
+        self.faiss_threads = faiss_threads
 
         self.centroids: torch.Tensor | None = None
         self.labels: torch.Tensor | None = None
@@ -140,7 +151,7 @@ class ModularClusterKmeansStream:
             init_centroids = None  # stale cache entry (feature dim changed)
 
         x_np = x.detach().cpu().numpy().astype('float32', copy=False)
-        with suppress_output():
+        with suppress_output(), faiss_omp_threads(self.faiss_threads):
             kmeans = FAISS_KMeans(
                 d=x_np.shape[1],
                 k=k,
@@ -177,7 +188,7 @@ class ModularClusterKmeansStream:
         self.silhouette_scores[k] = score
 
         if self.verbose:
-            print(f"K={k}: silhouette={score:.4f},")
+            logger.info(f"K={k}: silhouette={score:.4f},")
 
         # Update best
         if self.best_k is None or score > self.silhouette_scores[self.best_k]:
@@ -288,12 +299,12 @@ class ModularClusterKmeansStream:
                 k_min = max(bound_min, warm_start_k - k_search_radius)
                 k_max = min(bound_max, warm_start_k + k_search_radius)
                 if self.verbose:
-                    print(f"Warm-started search for K in [{k_min}, {k_max}] (center={warm_start_k})")
+                    logger.info(f"Warm-started search for K in [{k_min}, {k_max}] (center={warm_start_k})")
                 for k in range(k_min, k_max + 1):
                     self._evaluate_k(x, k)
             else:
                 if self.verbose:
-                    print(f"Adaptive search for K in [{bound_min}, {bound_max}]")
+                    logger.info(f"Adaptive search for K in [{bound_min}, {bound_max}]")
                 self._adaptive_search(x, bound_min, bound_max)
         finally:
             # Reset to the configured default so a future cold-start fit() (no
@@ -302,8 +313,8 @@ class ModularClusterKmeansStream:
 
         if self.verbose and self.best_k is not None:
             best_score = self.silhouette_scores[self.best_k]
-            print(f"\nBest K: {self.best_k} (silhouette={best_score:.4f})")
-            print(f"Evaluated {len(self.silhouette_scores)} K values")
+            logger.info(f"Best K: {self.best_k} (silhouette={best_score:.4f})")
+            logger.info(f"Evaluated {len(self.silhouette_scores)} K values")
 
         return self
 

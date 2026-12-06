@@ -85,7 +85,7 @@ Supports `to_dict()`, `from_dict()`, `with_updates()`, `signature()`, and JSON/Y
 - **`EpochSubsampleSampler(pool_size, epoch_size, *, base_seed=42, shuffle=True, sort_for_locality=False)`**: Deterministic per-epoch subsampling via `set_epoch(epoch)`, compatible with `persistent_workers=True`.
 - **`DataReader(DataLoader)`**:
   - Subclass registry via `__init_subclass__(plugin_name=None, override=False)`, `get(name)`, `list_registered()`.
-  - CUDA-safe multiprocessing: selects `"fork"` when `not torch.cuda.is_initialized()`, else `"spawn"`.
+  - CUDA-safe multiprocessing (`default_worker_start_method()`): `"fork"` only on Linux with CUDA uninitialized, else `"spawn"` (Windows/macOS, or CUDA already initialized).
   - Automatically sets `persistent_workers=False` and `multiprocessing_context=None` when `num_workers == 0`.
 - **`DataProvider`** (with `DataProviderOptions` `TypedDict`):
   - Subclass registry via `__init_subclass__(plugin_name=None, aliases=(), override=False, register=True)`, `get(name)`, `list_registered()`.
@@ -106,7 +106,7 @@ Supports `to_dict()`, `from_dict()`, `with_updates()`, `signature()`, and JSON/Y
 
 ### Device-Resident Fast Batching (`positronixlab/dataprovider/fast_loader.py`)
 
-- **`materialize_dataset_tensors(dataset) -> tuple[Tensor, Tensor] | None`**: Fast vectorized `(X, Y)` extraction for `AddMulDataset`, `TupleArithmeticDataset`, `BaseTensorDataset`, and `Subset` wrappers when no per-sample transforms are attached.
+- **`materialize_dataset_tensors(dataset) -> tuple[Tensor, Tensor] | None`**: Fast vectorized `(X, Y)` extraction for `AddMulDataset`, `TupleArithmeticDataset`, `BaseTensorDataset`, and `Subset` wrappers when no per-sample transforms are attached; `BaseTensorDataset` lazy normalization (`normalize` + `mean`/`std`, `norm_cols`) is applied vectorized, other datasets with lazy normalization fall back to the slow path.
 - **`FastTensorLoader(x, y, batch_size, shuffle=True, device=None, max_steps=None, subtask=None)`**: In-memory, device-resident batch iterator eliminating PyTorch `DataLoader` Python/IPC overhead.
 - **`make_fast_loader(dataloader, *, device, batch_size, shuffle, preload_to_device=True, max_preload_mb=512.0, max_steps=None, subtask=None) -> Iterable`**: Returns a `FastTensorLoader` when the dataset fits within `max_preload_mb`, otherwise falls back to `dataloader` unchanged.
 

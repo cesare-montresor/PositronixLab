@@ -4,7 +4,10 @@ from collections.abc import Callable
 from torch import nn
 from torch.utils.data import DataLoader
 
-from positronixlab.deeplearning.deeplearning_base import DeeplearningBase
+from positronixlab.deeplearning.deeplearning_base import (
+    DeeplearningBase,
+    resolve_model_device,
+)
 from positronixlab.pipeline import PipelineConfig
 
 logger = logging.getLogger(__name__)
@@ -16,7 +19,7 @@ class DeeplearningEval:
     def __init__(self, config: PipelineConfig, model: nn.Module, dl: DataLoader, draft: bool = False):
         self.config = config
         self.model = model
-        self.device = model.device
+        self.device = resolve_model_device(model)
         self.dl = dl
         self.draft = draft
         
@@ -63,7 +66,7 @@ class DeeplearningEval:
             self.history.append(eval_metrics)
             
             metrics_txt = " | ".join(f"{k}:{v:.5f}" for k, v in eval_metrics.items())
-            print(f"\n[{epoch + 1}/{epoch_total}] Eval {metrics_txt}")
+            logger.info("[%d/%d] Eval %s", epoch + 1, epoch_total, metrics_txt)
 
 
         return self.history

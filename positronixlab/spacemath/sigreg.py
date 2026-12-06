@@ -52,7 +52,7 @@ def sigreg_strong(pos: torch.Tensor, sketch_dim: int = 64) -> torch.Tensor:
     xt = (pos @ A).unsqueeze(2) * t  # (N, S, T)
     re, im = xt.cos().mean(0), xt.sin().mean(0)  # avoid complex ops for compile safety
     err = ((re - target) ** 2 + im ** 2) * target
-    return (torch.trapz(err, t, dim=1) * N).mean()
+    return (torch.trapezoid(err, t, dim=1) * N).mean()
 
 
 _EP_T_MAX = 5.0
@@ -117,4 +117,4 @@ def sigreg_sphere(pos: torch.Tensor, sketch_dim: int = 64) -> torch.Tensor:
     xt = (z @ A * math.sqrt(D)).unsqueeze(2) * t  # (N, S, T)
     re, im = xt.cos().mean(0), xt.sin().mean(0)
     err = ((re - target) ** 2 + im**2) * weight
-    return (torch.trapz(err, t, dim=1) * N).mean()
+    return (torch.trapezoid(err, t, dim=1) * N).mean()

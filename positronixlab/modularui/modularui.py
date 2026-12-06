@@ -41,7 +41,6 @@ class UILocks:
     model_graph: threading.Lock = field(default_factory=threading.Lock)   # model_graph (DAG nodes/edges)
     stats: threading.Lock = field(default_factory=threading.Lock)         # space_stats
     metrics: threading.Lock = field(default_factory=threading.Lock)       # training_metrics
-    spaceloss: threading.Lock = field(default_factory=threading.Lock)     # layer + overall spaceloss
     # Guards positions_plot, position bookkeeping, pca_progress and cluster_history
     # together, since cluster snapshots must stay consistent with the position timeline.
     positions: threading.Lock = field(default_factory=threading.Lock)
@@ -62,7 +61,6 @@ class ModularUI:
         host: str = "127.0.0.1",
         port: int = 8050,
         debug: bool = False,
-        reloader: bool = False,
         poll_interval_ms: int = 3000,
         positions_maxlen: int = 1000,
         metrics_maxlen: int = 2000,
@@ -72,7 +70,6 @@ class ModularUI:
         self.host = host
         self.port = port
         self.debug = debug
-        self.reloader = reloader
         self.positions_maxlen = positions_maxlen
         self.metrics_maxlen = metrics_maxlen
         self.cluster_maxlen = cluster_maxlen

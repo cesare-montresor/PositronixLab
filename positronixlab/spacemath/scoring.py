@@ -40,6 +40,23 @@ def _guard_threshold(values: Tensor, threshold: Tensor, eps: float, relu_zero_gu
     return torch.where(nonneg, threshold.clamp_min(eps), threshold)
 
 
+def _quantile_higher(values: Tensor, q: float) -> Tensor:
+    """Per-row ``torch.quantile(values, q, interpolation="higher", dim=1, keepdim=True)``.
+
+    Bit-identical (same element selected) via ``kthvalue``: no full sort and no 16M-element
+    input limit. The rank replicates ``torch.quantile`` exactly: ``q`` rounded to the input
+    dtype, then ``ceil(q * (n - 1))`` in double precision. Rows with a NaN return NaN.
+    """
+    n = values.shape[1]
+    q_cast = float(torch.tensor(float(q), dtype=values.dtype))
+    if not 0.0 <= q_cast <= 1.0:
+        raise ValueError(f"quantile q must be in [0, 1], got {q}")
+    k = int(math.ceil(q_cast * (n - 1))) + 1
+    out = values.detach().kthvalue(k, dim=1, keepdim=True).values
+    has_nan = values.detach().isnan().any(dim=1, keepdim=True)
+    return torch.where(has_nan, torch.full_like(out, float("nan")), out)
+
+
 def score_quantile(
     values: Tensor,
     active_q: float = 0.8,
@@ -48,7 +65,7 @@ def score_quantile(
     **kwargs,
 ) -> Tensor:
     """Per-sample quantile threshold normalization to [-1, 1]."""
-    q = torch.quantile(values, active_q, interpolation="higher", dim=1, keepdim=True).detach()
+    q = _quantile_higher(values, active_q)
     q = _guard_threshold(values, q, eps, relu_zero_guard)
     return score_normalize_by_threshold(values, q, eps=eps)
 

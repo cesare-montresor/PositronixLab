@@ -1,3 +1,9 @@
+"""Retired method, kept for the record (ATTEMPTS_LOG): post-hoc cluster/class attribution check.
+
+Earlier compositionality prototype built on the v1 ``SpaceMath`` scoring. Not exported or used
+by any live pipeline; import it by its full module path.
+"""
+
 from __future__ import annotations
 
 import logging
@@ -11,8 +17,10 @@ from torch import Tensor, nn
 
 from positronixlab.dataprovider.dataprovider import DataProvider
 from positronixlab.deeplearning.deeplearning_base import DeeplearningBase
-from positronixlab.modularobserver.modularobserver import ModularObserver
+from positronixlab.modularobserver.activation_cache import infer_activation_types
 from positronixlab.spacemath.spacemath import SpaceMath
+from positronixlab.spacemath.types import ActivationType, LayerType
+from positronixlab.utils.layers import get_maskable_layer_names
 
 if TYPE_CHECKING:
     from positronixlab.pipeline import PipelineConfig
@@ -23,6 +31,41 @@ if TYPE_CHECKING:
 
 
 logger = logging.getLogger(__name__)
+
+
+class _ForwardLayerHooks:
+    """Minimal forward-hook observer over the maskable (Linear/Conv) layers of a model.
+
+    Replaces the retired ``ModularObserver`` for this check: exposes ``layer_names()`` and
+    ``on_forward_layer(callback)`` with ``callback(name, layer_type, activation_fn, activations)``.
+    """
+
+    def __init__(self, model: nn.Module):
+        modules = dict(model.named_modules())
+        names = get_maskable_layer_names(model)
+        acts = infer_activation_types(model, names)
+        self.layers: dict[str, tuple[nn.Module, str, nn.Module | None]] = {}
+        for name in names:
+            act = acts.get(name)
+            act_fn = ActivationType.get_function(act) if act else None
+            self.layers[name] = (modules[name], LayerType.get_layer_type(modules[name]), act_fn)
+        self._handles: list[Any] = []
+
+    def layer_names(self) -> list[str]:
+        return list(self.layers)
+
+    def on_forward_layer(self, callback: Any | None) -> None:
+        for handle in self._handles:
+            handle.remove()
+        self._handles = []
+        if callback is None:
+            return
+        for name, (module, layer_type, act_fn) in self.layers.items():
+            def _hook(_m, _inp, out, _n=name, _t=layer_type, _a=act_fn):
+                callback(_n, _t, _a, out.detach())
+
+            self._handles.append(module.register_forward_hook(_hook))
+
 
 class Distribution(ABC):
     @abstractmethod
@@ -107,8 +150,7 @@ class AtlasCheck:
         
         self.cluster_class_stats: dict[str, dict[int, DiscreteDistribution]] = {}  # layer, cluster, class, count
     
-        self.observer = ModularObserver(config=self.config, model=self.model ) 
-        self.observer.map()  # Map the model layers for observation
+        self.observer = _ForwardLayerHooks(self.model)
         self.layer_names = list(self.observer.layer_names())
         self.latest_scores: dict[str, Tensor | None] = {}
         self._num_classes = int(self.dataprovider.num_classes or 0)
@@ -174,19 +216,15 @@ class AtlasCheck:
                     current_stats[cluster].add(distribution)
         
 
-    def _process_activations(self, layer: nn.Module, x_in: Tensor, activations: Tensor):
-        node = self.observer.by_layer(layer)
-        if node is None:
-            return
-        act_fn = node.activation_fn if isinstance(node.activation_fn, nn.Module) else None
+    def _process_activations(self, name: str, layer_type: str, act_fn: nn.Module | None, activations: Tensor):
         scores = SpaceMath.activations_to_scores(
             activations,
             x_quantile=self.config.modular_space_active_q,
-            layer_type=node.layer_type,
+            layer_type=layer_type,
             activation_fn=act_fn,
             cnn_locality_weight=0.5,
         )
-        self.latest_scores[node.name] = scores
+        self.latest_scores[name] = scores
     
     
     def _cluster_class_attribution(self, scores: Tensor, clusters: Tensor, ys: Tensor):

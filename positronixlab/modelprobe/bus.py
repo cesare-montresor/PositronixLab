@@ -158,6 +158,10 @@ class ActivationBus:
         self._in_flight: int = 0
         self._closed: bool = False
         self._paused: bool = False
+        # Wake-up bookkeeping so producers and the drain worker only notify when
+        # someone is actually waiting on the opposite side of the queue.
+        self._worker_idle: bool = False
+        self._drain_waiters: int = 0
 
         # Telemetry
         self._emitted: int = 0
@@ -255,13 +259,18 @@ class ActivationBus:
                         self._queue.popleft()
                         self._dropped += 1
                     elif policy.overflow == "block":
-                        while len(self._queue) >= policy.max_queue and not self._closed:
-                            self._cond.wait()
+                        self._drain_waiters += 1
+                        try:
+                            while len(self._queue) >= policy.max_queue and not self._closed:
+                                self._cond.wait()
+                        finally:
+                            self._drain_waiters -= 1
                         if self._closed:
                             return False
 
             self._queue.append(frame)
-            self._cond.notify_all()
+            if self._worker_idle:
+                self._cond.notify_all()
             return True
 
     def pace(self, timeout: float | None = None) -> bool:
@@ -281,11 +290,15 @@ class ActivationBus:
         with self._cond:
             if len(self._queue) <= high:
                 return True
-            while len(self._queue) > low and not self._closed:
-                remaining = None if deadline is None else (deadline - time.monotonic())
-                if remaining is not None and remaining <= 0:
-                    return False
-                self._cond.wait(timeout=remaining)
+            self._drain_waiters += 1
+            try:
+                while len(self._queue) > low and not self._closed:
+                    remaining = None if deadline is None else (deadline - time.monotonic())
+                    if remaining is not None and remaining <= 0:
+                        return False
+                    self._cond.wait(timeout=remaining)
+            finally:
+                self._drain_waiters -= 1
             return True
 
     def flush(self, timeout: float | None = None, *, raise_on_error: bool = False) -> bool:
@@ -303,11 +316,15 @@ class ActivationBus:
 
         deadline = None if timeout is None else (time.monotonic() + timeout)
         with self._cond:
-            while (self._queue or self._in_flight > 0) and not self._closed:
-                remaining = None if deadline is None else (deadline - time.monotonic())
-                if remaining is not None and remaining <= 0:
-                    return False
-                self._cond.wait(timeout=remaining)
+            self._drain_waiters += 1
+            try:
+                while (self._queue or self._in_flight > 0) and not self._closed:
+                    remaining = None if deadline is None else (deadline - time.monotonic())
+                    if remaining is not None and remaining <= 0:
+                        return False
+                    self._cond.wait(timeout=remaining)
+            finally:
+                self._drain_waiters -= 1
 
         if self._stream is not None:
             self._stream.synchronize()
@@ -346,6 +363,15 @@ class ActivationBus:
             self._cond.notify_all()
         if self._worker is not None and self._worker.is_alive():
             self._worker.join(timeout=timeout)
+            if self._worker.is_alive():
+                # The drain thread may still be copying into a pinned buffer:
+                # leak the pool rather than free memory that is still in use.
+                logger.warning(
+                    "ActivationBus worker did not stop within %.1fs; "
+                    "keeping the pinned staging pool alive",
+                    timeout,
+                )
+                return
         self._pinned_pool.clear()
 
     def __enter__(self) -> ActivationBus:
@@ -361,20 +387,26 @@ class ActivationBus:
     def _drain_loop(self) -> None:
         while True:
             with self._cond:
-                while not self._queue and not self._closed:
-                    self._cond.wait()
+                self._worker_idle = True
+                try:
+                    while not self._queue and not self._closed:
+                        self._cond.wait()
+                finally:
+                    self._worker_idle = False
                 if not self._queue and self._closed:
                     return
                 frame = self._queue.popleft()
                 self._in_flight += 1
-                self._cond.notify_all()
+                if self._drain_waiters:
+                    self._cond.notify_all()
 
             try:
                 self._process_frame(frame)
             finally:
                 with self._cond:
                     self._in_flight -= 1
-                    self._cond.notify_all()
+                    if self._drain_waiters:
+                        self._cond.notify_all()
 
     def _stage_to_cpu(self, tensor: torch.Tensor) -> torch.Tensor:
         if not tensor.is_cuda:

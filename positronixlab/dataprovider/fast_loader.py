@@ -10,7 +10,50 @@ import torch
 import torch.nn.functional as F
 from torch.utils.data import Dataset, Subset
 
-from positronixlab.tasks.discoverer import unpack_batch
+from positronixlab.utils.layers import unpack_batch
+
+
+def _lazy_normalization(dataset: Any) -> tuple[torch.Tensor, torch.Tensor] | None:
+    """Return ``(mean, std)`` when *dataset* normalizes lazily in ``__getitem__``."""
+    if not getattr(dataset, "normalize", False):
+        return None
+    mean = getattr(dataset, "mean", None)
+    std = getattr(dataset, "std", None)
+    if mean is None or std is None:
+        return None
+    return mean, std
+
+
+def _materialize_tensor_dataset(
+    dataset: Any, idxs: torch.Tensor | None = None
+) -> tuple[torch.Tensor, torch.Tensor] | None:
+    """Vectorized ``(X, Y)`` for a ``BaseTensorDataset``-like dataset, or ``None``.
+
+    Mirrors :meth:`BaseTensorDataset.__getitem__`: lazy normalization is applied
+    vectorized; per-sample transforms or unknown dataset types fall back (``None``).
+    """
+    from positronixlab.dataprovider.dataprovider import BaseTensorDataset
+
+    ds_x = getattr(dataset, "x", None)
+    ds_y = getattr(dataset, "y", None)
+    if not (isinstance(ds_x, torch.Tensor) and isinstance(ds_y, torch.Tensor)):
+        return None
+    if getattr(dataset, "transforms", None) is not None:
+        return None
+    x = ds_x[idxs].clone() if idxs is not None else ds_x.clone()
+    y = ds_y[idxs].clone() if idxs is not None else ds_y.clone()
+    norm = _lazy_normalization(dataset)
+    if norm is not None:
+        if not isinstance(dataset, BaseTensorDataset):
+            return None  # unknown lazy-normalization semantics: use the slow path
+        mean, std = norm
+        x = x.float()
+        cols = dataset.norm_cols
+        if cols is not None:
+            x[:, cols] = (x[:, cols] - mean) / (std + 1e-8)
+        else:
+            x = (x - mean) / (std + 1e-8)
+    return x, y
 
 
 def materialize_dataset_tensors(dataset: Dataset) -> tuple[torch.Tensor, torch.Tensor] | None:
@@ -66,21 +109,13 @@ def materialize_dataset_tensors(dataset: Dataset) -> tuple[torch.Tensor, torch.T
         base_x = getattr(base, "x", None)
         base_y = getattr(base, "y", None)
         if isinstance(base_x, torch.Tensor) and isinstance(base_y, torch.Tensor):
-            if getattr(base, "transforms", None) is None:
-                return base_x[idxs].clone(), base_y[idxs].clone()
-            return None
+            return _materialize_tensor_dataset(base, idxs)
         parent_xy = materialize_dataset_tensors(base)
         if parent_xy is not None:
             return parent_xy[0][idxs].clone(), parent_xy[1][idxs].clone()
 
     # 4. BaseTensorDataset (e.g. MNIST, PermutedMNIST, Iris, FashionMNIST)
-    ds_x = getattr(dataset, "x", None)
-    ds_y = getattr(dataset, "y", None)
-    if isinstance(ds_x, torch.Tensor) and isinstance(ds_y, torch.Tensor):
-        if getattr(dataset, "transforms", None) is None:
-            return ds_x.clone(), ds_y.clone()
-
-    return None
+    return _materialize_tensor_dataset(dataset)
 
 
 class FastTensorLoader:

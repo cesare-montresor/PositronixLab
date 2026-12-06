@@ -1,4 +1,11 @@
-from positronixlab.spacemath.common import effective_rank
+from positronixlab.spacemath.common import (
+    effective_rank,
+    set_fast_matmul,
+    spow,
+    spow_,
+    zclamp,
+    zclamp_,
+)
 from positronixlab.spacemath.contrast import (
     CONTRASTS,
     ContrastResult,
@@ -75,12 +82,12 @@ from positronixlab.spacemath.space_type import (
     space_normalize,
     space_sigreg_prepare,
 )
-from positronixlab.spacemath.spacemath import ActivationType, LayerType, SpaceMath
 from positronixlab.spacemath.spectral import (
     coactivation_matrix,
     spectral_contrastive_loss_dense,
     spectral_embedding,
 )
+from positronixlab.spacemath.types import ActivationType, LayerType
 from positronixlab.spacemath.uniformity import (
     UNIFORMITY_KERNELS,
     uniformity,
@@ -110,6 +117,11 @@ __all__ = [
     # Space geometry & distances
     "SpaceType",
     "effective_rank",
+    "set_fast_matmul",
+    "zclamp",
+    "zclamp_",
+    "spow",
+    "spow_",
     "space_is_cosine",
     "space_normalize",
     "space_sigreg_prepare",
@@ -203,8 +215,7 @@ __all__ = [
     "zonal_kernel",
     "zonal_kernel_coefficients",
     "wasserstein_uniformity",
-    # Legacy / v1 SpaceMath
+    # Layer / activation type enums
     "LayerType",
     "ActivationType",
-    "SpaceMath",
 ]

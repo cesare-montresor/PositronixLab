@@ -47,7 +47,6 @@ space = LayerSpace(
     loss_global=1.0,
     loss_cluster=0.0,
     loss_sigreg=0.0,
-    loss_centers=0.5,
     loss_batch=0.25,
 )
 ```
@@ -139,13 +138,13 @@ state, events = overspace.update("fc1", labels_t0, centroids_t0)
 outer_coords = overspace.get_positions("fc1")  # shape: (K, 4)
 ```
 
-## 7. Legacy `ModularSpace` (V1)
+## 7. Retired `ModularSpace` (V1)
 
-`ModularSpace` is lazy-loaded from `positronixlab.modularspace` and accepts a `PipelineConfigV1`-compatible config:
+Retired method, kept for the record. Not exported: import it by full path with the legacy `PipelineConfigV1`:
 
 ```python
-from positronixlab.modularspace import ModularSpace
-from positronixlab.pipeline import PipelineConfigV1
+from positronixlab.modularspace.modularspace import ModularSpace
+from positronixlab.pipeline.pipeline_config_v1 import PipelineConfigV1
 
 space = ModularSpace(
     PipelineConfigV1(),

@@ -1,8 +1,10 @@
 
 from __future__ import annotations
 
+import logging
 import math
 import os
+import tempfile
 import time
 from collections import OrderedDict
 from typing import TYPE_CHECKING
@@ -14,6 +16,8 @@ from positronixlab.metamodel.metacriterion import MetaCriterion
 
 if TYPE_CHECKING:
     from positronixlab.pipeline import PipelineConfig
+
+logger = logging.getLogger(__name__)
 
 
 class BaseModel(nn.Module):
@@ -34,18 +38,26 @@ class BaseModel(nn.Module):
         return path
 
     def save(self, path=None):
+        """Atomically write the ``state_dict`` (temp file + ``os.replace``)."""
         path = self.model_path(path)
-        if os.path.exists(path):
-            os.remove(path)
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        torch.save(self.state_dict(), path)
+        dirname = os.path.dirname(path)
+        os.makedirs(dirname, exist_ok=True)
+        fd, tmp_path = tempfile.mkstemp(dir=dirname, prefix=".tmp_", suffix=".pth")
+        try:
+            with os.fdopen(fd, "wb") as f:
+                torch.save(self.state_dict(), f)
+            os.replace(tmp_path, path)
+        except BaseException:
+            if os.path.exists(tmp_path):
+                os.remove(tmp_path)
+            raise
         return path
 
-    
     def load(self, path=None):
+        """Load a ``state_dict``; raises ``FileNotFoundError`` when *path* is missing."""
         path = self.model_path(path)
         if not os.path.exists(path):
-            return None
+            raise FileNotFoundError(f"No checkpoint at {path}")
         self.load_state_dict(torch.load(path, map_location=self.device, weights_only=True))
         return path
 
@@ -59,8 +71,8 @@ class MetaModel(BaseModel):
     """
 
     TASK_LIST = ['classification', 'regression','autoencoder']
-    LAYER_TYPES = {'fc': nn.Linear, 'cnn': nn.Conv2d, 'decnn': nn.ConvTranspose2d, 'rnn': nn.RNN, 'transformer': nn.TransformerEncoder}
-    # TODO: implementre support for 'rnn', 'transformer']
+    LAYER_TYPES = {'fc': nn.Linear, 'cnn': nn.Conv2d, 'decnn': nn.ConvTranspose2d, 'rnn': nn.RNN}
+    # TODO: 'transformer' is not implemented; 'rnn' blocks are experimental.
         
     def __init__(self, name, config:PipelineConfig, device=None):
         super().__init__(name=name, device=device)
@@ -89,7 +101,7 @@ class MetaModel(BaseModel):
     def to_gpu(self, num=None):
         has_cuda = torch.cuda.is_available()
         if not has_cuda: 
-            print("WARNING: No GPU available, CPU fallback")
+            logger.warning("No GPU available, CPU fallback")
             self.device = torch.device("cpu")
             self.to("cpu")
         else:
@@ -97,14 +109,27 @@ class MetaModel(BaseModel):
             self.device = torch.device(device_name)
             self.to(device_name)
 
-    def print(self):
+    def print(self, input_size=None):
+        """Print a ``torchsummary`` table.
+
+        ``input_size`` is the per-sample shape without batch dim; defaults to
+        ``(input_data_shape,)`` for ``fc``/``rnn``. Conv models must pass it
+        (e.g. ``(C, H, W)``), since the config only stores the channel count.
+        """
         try:
             from torchsummary import summary
         except ImportError as exc:
             raise ImportError(
                 "MetaModel.print() requires `torchsummary`. Install with: pip install torchsummary"
             ) from exc
-        summary(self, input_size=(self.config.input_data_shape,), device=str(self.device))
+        if input_size is None:
+            if self.config.model_type in ("cnn", "decnn"):
+                raise ValueError(
+                    "MetaModel.print() needs input_size=(C, H, W) for conv models."
+                )
+            input_size = (self.config.input_data_shape,)
+        # torchsummary only accepts "cuda" / "cpu" (not "cuda:1").
+        summary(self, input_size=tuple(input_size), device=torch.device(self.device).type)
         print(f"Model size: {self.get_model_size():.2f} MB")
 
     def to_cpu(self):
@@ -170,6 +195,8 @@ class MetaModel(BaseModel):
             return nn.Tanh()
         if name == 'leaky_relu':
             return nn.LeakyReLU()
+        if name == 'elu':
+            return nn.ELU()
         
         raise ValueError(f"Unsupported activation function: {name}")
     
@@ -197,7 +224,7 @@ class MetaModel(BaseModel):
         # batch normalization
         if model_type in ('fc', 'rnn'):
             return nn.BatchNorm1d(input_dim)
-        elif model_type == 'cnn':
+        elif model_type in ('cnn', 'decnn'):
             if self.config.task == 'autoencoder':
                 return nn.GroupNorm(input_dim, input_dim)
             else:    
@@ -215,7 +242,8 @@ class MetaModel(BaseModel):
         batch_norm = self.config.input_batch_norm
         input_residual = self.config.input_residual
 
-        reduce_dim = reduce_every > 1 and layer_num % reduce_every == 0
+        # Same cadence as the output blocks: every ``reduce_every``-th layer (1-based).
+        reduce_dim = reduce_every > 1 and (layer_num + 1) % reduce_every == 0
         is_first_layer = layer_num == 0
 
 
@@ -290,13 +318,16 @@ class MetaModel(BaseModel):
 
         output['layer'] = self.block_layer(model_type, input_dim, output_dim)
 
-        output['activation'] = self.block_activation(self.config.activation)
-        if batch_norm:
-            output['batch_norm'] = self.block_batch_norm(model_type, output_dim)
-        
-        # dropout
-        if dropout_every > 0 and (layer_num + 1) % dropout_every == 0:
-            output['dropout'] = nn.Dropout(self.config.dropout)
+        # The last layer emits raw logits / regression targets: no activation,
+        # normalization or dropout on it (the criterion applies softmax etc.).
+        if not is_last_layer:
+            output['activation'] = self.block_activation(self.config.activation)
+            if batch_norm:
+                output['batch_norm'] = self.block_batch_norm(model_type, output_dim)
+
+            # dropout
+            if dropout_every > 0 and (layer_num + 1) % dropout_every == 0:
+                output['dropout'] = nn.Dropout(self.config.dropout)
 
         block = nn.Sequential(output)
         # A pool+flatten block changes the tensor shape, so it cannot carry a residual skip.

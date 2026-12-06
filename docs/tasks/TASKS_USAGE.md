@@ -1,6 +1,6 @@
 # Tasks Usage Guide
 
-Practical recipes for discovering subnetworks (`AtlasDiscoverer`, `RandomMaskDiscoverer`), applying and manipulating `SubnetworkMask`s (`MaskApplier`), and running multi-method comparisons (`ModularityBenchmark`), plus the earlier `compositionality` prototype.
+Practical recipes for discovering subnetworks (`AtlasDiscoverer`, `RandomMaskDiscoverer`), applying and manipulating `SubnetworkMask`s (`MaskApplier`), and running multi-method comparisons (`ModularityBenchmark`), plus the retired `compositionality` prototype.
 
 ---
 
@@ -171,12 +171,12 @@ You can also run multi-method benchmarks directly from the CLI:
 
 ---
 
-## 4. Earlier Compositionality Prototype (`tasks.compositionality`)
+## 4. Retired Compositionality Prototype (`tasks.compositionality`)
 
-For confusion-matrix analysis with pre-computed cluster assignments:
+Retired method, kept for the record (not exported; full paths only). For confusion-matrix analysis with pre-computed cluster assignments:
 
 ```python
-from positronixlab.pipeline import PipelineConfigV1
+from positronixlab.pipeline.pipeline_config_v1 import PipelineConfigV1
 from positronixlab.tasks.compositionality.atlas_check import AtlasCheck
 
 atlas = AtlasCheck(config=PipelineConfigV1(), model=model, dataprovider=dp, clusters=clusters)
@@ -196,7 +196,7 @@ raw_masks = atlas.extract_weightmasks(threshold=0.05)  # hooks are detached by r
 # ModelLoader + discoverers + MaskApplier + set algebra walkthrough
 .venv/bin/python examples/tasks/example_sota_benchmark.py
 
-# Earlier compositionality prototype example
+# Retired compositionality prototype example
 .venv/bin/python examples/tasks/example_compositionality.py
 
 # Run all tasks unit tests

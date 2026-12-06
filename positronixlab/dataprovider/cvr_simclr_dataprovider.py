@@ -20,6 +20,7 @@ Data loading priority per task:
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
@@ -32,6 +33,8 @@ from positronixlab.dataprovider.dataprovider import (
     DataProvider,
     resolve_data_root,
 )
+
+logger = logging.getLogger(__name__)
 
 CVR_SIMCLR_BASE_TASKS: tuple[tuple[int, str], ...] = (
     (103, "sn_task_1_contact_inside"),
@@ -88,6 +91,19 @@ class ContrastiveTransformations:
 
 
 _DEFAULT_CVR_SIMCLR_TASKS: tuple[str, ...] = tuple(fn for _, fn in CVR_SIMCLR_BASE_TASKS)
+
+
+def _has_disk_split(root: str | Path | None, tasks: Sequence[str], split: str) -> bool:
+    """True when every task has a ``<root>/<task>/<split>/*.png`` dir or ``<split>.pt`` file."""
+    if root is None:
+        return False
+    data_root = resolve_data_root(root)
+    for fn_name in tasks:
+        png_dir = data_root / fn_name / split
+        has_png = png_dir.is_dir() and any(png_dir.glob("*.png"))
+        if not has_png and not (data_root / fn_name / f"{split}.pt").exists():
+            return False
+    return True
 
 
 class CVRSimCLRDataset(Dataset):
@@ -290,4 +306,21 @@ class CVRSimCLRDataProvider(
             use_real_generator=use_real_generator,
             root=root,
         )
-        self.dataset_test = self.dataset_val
+        if _has_disk_split(root, self.tasks, "test"):
+            self.dataset_test = CVRSimCLRDataset(
+                split="test",
+                n_samples_per_task=n_val_per_task,
+                image_size=image_size,
+                tasks=self.tasks,
+                n_views=n_views,
+                as_list=as_list,
+                seed=seed + 20_000,
+                use_real_generator=use_real_generator,
+                root=root,
+            )
+        else:
+            logger.warning(
+                "CVRSimCLRDataProvider: no on-disk 'test' split for every task; "
+                "dataset_test aliases dataset_val (test metrics are validation metrics)."
+            )
+            self.dataset_test = self.dataset_val

@@ -35,7 +35,7 @@ Foundational fluent builder for Ax 1.3 search spaces:
 ```
 TemplateBase
 ├── TemplateDL                # Core DL training, input/output MetaModel hierarchy, dataset & task defaults
-│   └── TemplateAtlas         # Modularity flags + V1 ModularSpace hyperparameters & loss weights
+│   └── TemplateAtlas         # Modularity flags + V1-style space hyperparameters & loss weights (legacy search space)
 │       ├── TemplateFC        # model_type="fc"
 │       └── TemplateCNN       # model_type="cnn", cnn_kernel_size, modular_cnn_locality
 └── TemplateAtlasV2           # V2 LayerSpaceConfig + Phase 2 HPO knobs (template_sota.py)
@@ -89,7 +89,7 @@ TemplateBase
 In the refactored `positronixlab/nas` workflow:
 
 1. `Experiment.__init__(name, template, objective, ...)` passes `template.to_parameter_configs()` and `template.get_constraints()` directly to Ax 1.3 `Client.configure_experiment(...)`.
-2. For each generated trial, `TrialConfig.from_trial(params=ax_params, fixed=template.get_fixed(), ...)` merges `template.fixed` with Ax-sampled `params` (Ax parameters take precedence) into a typed `TrialConfig` subclass (composed from `MetaModelConfig`, `LayerSpaceConfig`, `TrainConfig`, `DataConfig`, or `PipelineConfigV1`/`PipelineConfigV2`).
+2. For each generated trial, `TrialConfig.from_trial(params=ax_params, fixed=template.get_fixed(), ...)` merges `template.fixed` with Ax-sampled `params` (Ax parameters take precedence) into a typed `TrialConfig` subclass (composed from `MetaModelConfig`, `LayerSpaceConfig`, `TrainConfig`, `DataConfig`).
 3. `Experiment` snapshots the search space to `<exp_dir>/template.yaml` via `template.save(...)`.
 
 ---

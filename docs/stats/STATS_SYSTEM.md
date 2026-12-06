@@ -163,7 +163,7 @@ Cluster centroids are **not** projected via `UMAP.transform()`; instead use `cen
 
 Pass-through of all `items` plus one extra message:
 `{"topic": self.topic, "key": self.key, "value": torch.stack(list(self._latest.values())).mean(0)}`
-representing the mean across the latest known value of every key seen so far (e.g. average spaceloss across layers). Returns `[]` when `_latest` is empty (e.g. empty `items` before any key has been seen). Not internally locked; requires matching tensor shapes/devices across keys.
+representing the mean across the latest known value of every key seen so far (e.g. average spaceloss across layers). Returns `[]` when `_latest` is empty (e.g. empty `items` before any key has been seen). Stores a detached clone of each value (inputs may be recycled buffers) under an internal lock. When keys differ in shape or device, each key is first reduced to its own CPU scalar mean.
 
 ### Registry
 

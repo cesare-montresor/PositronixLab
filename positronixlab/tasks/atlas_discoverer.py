@@ -16,7 +16,6 @@ from typing import Any, Literal
 import torch
 import torch.nn as nn
 
-from positronixlab.baselines.base import get_maskable_layer_names
 from positronixlab.modelprobe import ModelProbe, UnboundedPolicy, make_2d_reducer
 from positronixlab.modularcluster.labels import cluster_ids, num_clusters
 from positronixlab.modularcluster.modularcluster_kmeans import ModularClusterKmeans
@@ -29,6 +28,7 @@ from positronixlab.modularspace.layerspace import LayerSpace
 from positronixlab.tasks.discoverer import SubnetworkDiscoverer
 from positronixlab.tasks.discoverer import unpack_batch as _unpack_batch
 from positronixlab.tasks.masks import MaskApplier, SubnetworkMask
+from positronixlab.utils.layers import get_maskable_layer_names
 from positronixlab.utils.telemetry import ResourceMonitor
 
 logger = logging.getLogger(__name__)
@@ -156,7 +156,6 @@ class AtlasDiscoverer(SubnetworkDiscoverer):
             modular_space_contrast=self.contrast_method,
             modular_space_loss_global=1.0,
             modular_space_loss_cluster=0.0,
-            modular_space_loss_centers=0.0,
             modular_space_loss_batch=0.0,
             modular_space_loss_sigreg=0.0,
         )

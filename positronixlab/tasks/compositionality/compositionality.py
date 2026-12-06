@@ -1,3 +1,8 @@
+"""Retired method, kept for the record (ATTEMPTS_LOG): compositionality prototype pipeline (Atlas vs weight-mask checks).
+
+Not exported or used by any live pipeline; import it by its full module path.
+"""
+
 from __future__ import annotations
 
 import logging
@@ -224,7 +229,7 @@ class CompositionalityPipeline:
         )
         atlas.run()
         atlas_masks = atlas.extract_weightmasks(threshold=atlas_threshold)
-        target_layers = {node.name:node.module_ref for node in atlas.observer.nodes_list}  # Assuming AtlasCheck provides the target layers used for mask generation
+        target_layers = {name: entry[0] for name, entry in atlas.observer.layers.items()}  # layers AtlasCheck observed
 
 
         logger.info("Optimizing Csordas Baseline Masks...")

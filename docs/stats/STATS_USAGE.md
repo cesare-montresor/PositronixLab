@@ -186,7 +186,7 @@ r = pearson_r(atlas, baseline)         # None for n < 3
 | `Stream.ingest` / `reducer.update` | Receive thread | Protected by `Stream._lock`. Keep O(1). (`MeanReducer` and `DisplacementReducer` also hold internal locks; `Last`/`Ema`/`Window` do not.) |
 | `Stream.due` / `Stream.drain` | Main loop | Protected by `Stream._lock`. |
 | `UmapProcessor.process` / `ready` / `centroids_2d` / `progress` | Main loop (or reader thread) | Internally locked via `UmapProcessor._lock`. |
-| `OverallProcessor.process` | Main loop only | **Not** internally locked. |
+| `OverallProcessor.process` | Any thread | Internally locked (`self._lock`); stores cloned values. |
 
 Rules of thumb:
 - **Never retain uncloned outputs of `_as_tensor`**: `_as_tensor` may return a

@@ -131,5 +131,5 @@ It is intentionally decoupled from `positronixlab.pipeline` and `parallelazy` so
 ## Dependencies & References
 
 - Optional dependency extra in `pyproject.toml`: `baselines = ["NeuroSurgeon", "transformers", "opencv-python-headless", "pillow"]`.
-- Design report: [`reports/open/SOTA_integration.md`](file:///home/cesare/Projects/PositronixLab/reports/open/SOTA_integration.md).
+- Design report: [`reports/solved/SOTA_integration_solved.md`](../../reports/solved/SOTA_integration_solved.md) (archived); open fidelity gaps in [`reports/open/SOTA_fidelity_audit.md`](../../reports/open/SOTA_fidelity_audit.md).
 - Tests: [`tests/baselines/`](file:///home/cesare/Projects/PositronixLab/tests/baselines/).

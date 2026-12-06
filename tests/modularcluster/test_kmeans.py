@@ -226,3 +226,33 @@ def test_sync_cosine(verbose: bool = False):
     kmeans_cos.print_stats()
     print(f"Cluster sizes: {torch.bincount(labels_cos)}\n")
     print(f"time taken: {time.time() - start:.2f} seconds")
+
+
+def test_faiss_threads_cap_restores_and_keeps_results():
+    import faiss
+
+    torch.manual_seed(0)
+    x = torch.randn(300, 8)
+    before = faiss.omp_get_max_threads()
+    capped = ModularClusterKmeans(metric="cosine", k_min=3, k_max=6, faiss_threads=1).fit(x)
+    assert faiss.omp_get_max_threads() == before
+    default = ModularClusterKmeans(metric="cosine", k_min=3, k_max=6, faiss_threads=None).fit(x)
+    assert capped.best_k == default.best_k
+    assert capped.labels is not None and default.labels is not None
+    assert torch.equal(capped.labels, default.labels)
+
+
+def test_compute_k_range_guards():
+    km = ModularClusterKmeans()
+    assert km._compute_k_range(1) == (1, 1)
+    k_min, k_max = km._compute_k_range(3)
+    assert k_min > k_max  # default heuristic: single-cluster fallback for n = 3
+    # explicit k_min above the feasible range is clamped, not silently collapsed to K=1
+    assert ModularClusterKmeans(k_min=10, k_max=20)._compute_k_range(6) == (5, 5)
+    # explicit bounds inside the range are kept unchanged
+    assert ModularClusterKmeans(k_min=2, k_max=8)._compute_k_range(64) == (2, 8)
+    # n = 2: no K >= 2 fits, fit() falls back to a single cluster
+    lo, hi = km._compute_k_range(2)
+    assert lo > hi
+    fitted = ModularClusterKmeans().fit(torch.randn(2, 4))
+    assert fitted.best_k == 1

@@ -1,7 +1,18 @@
+import logging
+
 import numpy as np
 
 from positronixlab.baselines.lepori._cvr_gen.shape import Shape
-from positronixlab.baselines.lepori._cvr_gen.utils import *
+from positronixlab.baselines.lepori._cvr_gen.utils import (
+    sample_contact_insideness,
+    sample_contact_many,
+    sample_position_inside_1,
+    sample_position_inside_many,
+    sample_positions_bb,
+    sample_random_colors,
+)
+
+logger = logging.getLogger(__name__)
 
 """
 Defining all new tasks to probe for compositional subnetworks here.
@@ -796,7 +807,7 @@ def sn_task_2_inside_count(condition='c', odd_one_out = "all"):
                 break
 
         if not done:
-            print('')
+            logger.debug("CVR sampling: no non-overlapping placement found")
 
         xy = xy[no_overlap][0]
 
@@ -879,7 +890,7 @@ def sn_task_2_inside_count(condition='c', odd_one_out = "all"):
                 break
 
         if not done:
-            print('')
+            logger.debug("CVR sampling: no non-overlapping placement found")
 
         xy = xy[no_overlap][0]
 
@@ -957,7 +968,7 @@ def sn_task_2_inside_count(condition='c', odd_one_out = "all"):
                 break
 
         if not done:
-            print('')
+            logger.debug("CVR sampling: no non-overlapping placement found")
 
         xy = xy[no_overlap][0]
 
@@ -1052,7 +1063,7 @@ def sn_task_2_inside_count(condition='c', odd_one_out = "all"):
                 break
 
         if not done:
-            print('')
+            logger.debug("CVR sampling: no non-overlapping placement found")
 
         xy = xy[no_overlap][0]
 
@@ -1190,7 +1201,7 @@ def sn_task_2_inside(condition='c'):
                     break
 
             if not done:
-                print('')
+                logger.debug("CVR sampling: no non-overlapping placement found")
 
             xy = xy[no_overlap][0]
 
@@ -1269,7 +1280,7 @@ def sn_task_2_inside(condition='c'):
                     break
 
             if not done:
-                print('')
+                logger.debug("CVR sampling: no non-overlapping placement found")
 
             xy = xy[no_overlap][0]
 
@@ -1350,7 +1361,7 @@ def sn_task_2_inside(condition='c'):
                 break
 
         if not done:
-            print('')
+            logger.debug("CVR sampling: no non-overlapping placement found")
 
         xy = xy[no_overlap][0]
 
@@ -1445,7 +1456,7 @@ def sn_task_2_inside(condition='c'):
                 break
 
         if not done:
-            print('')
+            logger.debug("CVR sampling: no non-overlapping placement found")
 
         xy = xy[no_overlap][0]
 
@@ -1583,7 +1594,7 @@ def sn_task_2_count(condition='c'):
                     break
 
             if not done:
-                print('')
+                logger.debug("CVR sampling: no non-overlapping placement found")
 
             xy = xy[no_overlap][0]
 
@@ -1660,7 +1671,7 @@ def sn_task_2_count(condition='c'):
                     break
 
             if not done:
-                print('')
+                logger.debug("CVR sampling: no non-overlapping placement found")
 
             xy = xy[no_overlap][0]
 
@@ -1760,7 +1771,7 @@ def sn_task_2_count(condition='c'):
                 break
 
         if not done:
-            print('')
+            logger.debug("CVR sampling: no non-overlapping placement found")
 
         xy = xy[no_overlap][0]
 
@@ -1838,7 +1849,7 @@ def sn_task_2_count(condition='c'):
                 break
 
         if not done:
-            print('')
+            logger.debug("CVR sampling: no non-overlapping placement found")
 
         xy = xy[no_overlap][0]
 

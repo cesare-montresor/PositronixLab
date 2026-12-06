@@ -12,8 +12,6 @@ Requires ``opencv-python`` (``cv2``) at runtime when generating images on the fl
 
 from __future__ import annotations
 
-from typing import Optional
-
 import numpy as np
 
 
@@ -45,12 +43,18 @@ def render_cvr_quartet(
     if fn is None:
         raise ValueError(f"Unknown CVR subnetwork task function: {task_fn_name!r}")
 
-    if seed is not None:
-        np.random.seed(seed)
-
-    xy, size, shape, color = fn()
-    imgs = [
-        render_cv(xy[i], size[i], shape[i], color[i], image_size=image_size)
-        for i in range(len(shape))
-    ]
+    # The vendored task code draws from the legacy global ``np.random`` stream, so a
+    # seeded render must seed it; save/restore the caller's state around the call.
+    saved_state = np.random.get_state() if seed is not None else None
+    try:
+        if seed is not None:
+            np.random.seed(seed)
+        xy, size, shape, color = fn()
+        imgs = [
+            render_cv(xy[i], size[i], shape[i], color[i], image_size=image_size)
+            for i in range(len(shape))
+        ]
+    finally:
+        if saved_state is not None:
+            np.random.set_state(saved_state)
     return np.stack(imgs, axis=0)

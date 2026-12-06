@@ -1,8 +1,6 @@
 from __future__ import annotations
 
-import json
 import logging
-import os
 import time
 from abc import abstractmethod
 from dataclasses import asdict, dataclass, field
@@ -10,8 +8,9 @@ from typing import Any
 
 from positronixlab.nas.trial_config import TrialConfig
 from positronixlab.pipeline.pipeline import Pipeline
-from positronixlab.pipeline.pipeline_config import PipelineOptions
+from positronixlab.pipeline.pipeline_options import PipelineOptions
 from positronixlab.utils.telemetry import ResourceMonitor
+from positronixlab.utils.utils import atomic_write_json
 
 logger = logging.getLogger(__name__)
 
@@ -64,9 +63,7 @@ class TrialResult:
         return asdict(self)
 
     def save(self, filepath: str) -> None:
-        os.makedirs(os.path.dirname(os.path.abspath(filepath)), exist_ok=True)
-        with open(filepath, "w", encoding="utf-8") as f:
-            json.dump(self.to_dict(), f, indent=2, sort_keys=True, default=str)
+        atomic_write_json(filepath, self.to_dict())
 
 
 class TrialPipeline(Pipeline):

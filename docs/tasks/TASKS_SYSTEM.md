@@ -4,7 +4,7 @@ Downstream evaluation suite for discovering, manipulating, applying, and benchma
 
 `positronixlab.tasks` provides two layers:
 1. **Unified Subnetwork & Benchmark Contract** (top-level `positronixlab/tasks/`): `SubnetworkMask`, `MaskApplier`, `SubnetworkDiscoverer`, `RandomMaskDiscoverer`, PositronixLab's `AtlasDiscoverer`, and `ModularityBenchmark` — enabling apples-to-apples comparisons between Atlas and external SOTA discoverers in `positronixlab.baselines` (Csordás Gumbel-Sigmoid, NeuroSurgeon).
-2. **Earlier Compositionality Prototype** (`positronixlab/tasks/compositionality/`): confusion-matrix-based `AtlasCheck`, `WeightmaskCheck`, and `CompositionalityPipeline`.
+2. **Retired Compositionality Prototype** (kept for the record, not exported) (`positronixlab/tasks/compositionality/`): confusion-matrix-based `AtlasCheck`, `WeightmaskCheck`, and `CompositionalityPipeline`.
 
 ---
 
@@ -61,7 +61,7 @@ Downstream evaluation suite for discovering, manipulating, applying, and benchma
 | `positronixlab/tasks/atlas_discoverer.py` | `AtlasDiscoverer` (decoupled `fit_atlas`, `discover`, `discover_subtasks`, `attribute_from_clusters`, `attribute_from_unit_energy`, `sweep_fractions`, `strip_output_layer`, `calibrate_masks_for_retention`) |
 | `positronixlab/tasks/benchmarks.py` | `resolve_split_loader`, `default_eval_accuracy`, `make_accuracy_fn`, `resolve_subtask_criterion`, `SubnetworkEvalResult`, `BenchmarkReport`, `ModularityBenchmark`, `CompositionalAblationBenchmark`, `compute_mask_sharing`, `evaluate_stability`, `pairwise_mask_stability_iou`, `evaluate_half_mask_control`, `compute_confusion_delta` |
 | `positronixlab/tasks/benchmark_cli.py` | CLI runner (`python -m positronixlab.tasks.benchmark_cli`, `build_arg_parser`, `run_benchmark_cli`) |
-| `positronixlab/tasks/compositionality/` | Earlier prototype: `atlas_check.py`, `weightmask_check.py`, `compositionality.py` |
+| `positronixlab/tasks/compositionality/` | Retired prototype: `atlas_check.py`, `weightmask_check.py`, `compositionality.py` |
 | `examples/tasks/example_atlas_vs_sota.py` | Head-to-head Atlas vs Csordás vs NeuroSurgeon CPU benchmark |
 | `examples/tasks/example_sota_benchmark.py` | `ModelLoader` + discoverers + `MaskApplier` + mask set algebra walkthrough |
 | `examples/tasks/example_compositionality.py` | Synthetic CPU example for `compositionality/` |
@@ -125,9 +125,9 @@ Downstream evaluation suite for discovering, manipulating, applying, and benchma
 
 ---
 
-## Earlier Prototype (`compositionality/`)
+## Retired Prototype (`compositionality/`)
 
-Retained for confusion-matrix analysis and legacy experiments:
+Retired method, kept for the record (see `docs/methods/METHODS_GUIDE.md`); import by full path. `AtlasCheck` observes layers with plain forward hooks (`_ForwardLayerHooks`: maskable layers + `infer_activation_types`) since `ModularObserver` was removed:
 - **`atlas_check.py`**: `Distribution` ABC, `DiscreteDistribution`, `TensorDistribution`, `AtlasCheck` (`run()`, `extract_weightmasks(threshold=0.0)`, `modularity_score(kld_target='y')`).
 - **`weightmask_check.py`**: `WeightmaskCheck`, `MultiClassWeightmaskManager`, `WeightMaskCriterion`, `WeightMasksMetrics`.
 - **`compositionality.py`**: `StaticMaskApplier`, `CompositionalityCheck`, `CompositionalityPipeline`.

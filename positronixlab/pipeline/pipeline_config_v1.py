@@ -1,3 +1,8 @@
+"""Legacy flat config, kept only so the retired v1 ``ModularSpace`` / ``AtlasCheck`` stay runnable.
+
+Not exported from ``positronixlab.pipeline``; import it by its full module path.
+"""
+
 from dataclasses import dataclass
 
 from positronixlab.pipeline.pipeline_config import PipelineConfig

@@ -36,6 +36,7 @@ Deterministic for a given ``seed``.
 from __future__ import annotations
 
 import heapq
+import logging
 import math
 from dataclasses import dataclass, field
 from typing import Literal
@@ -47,6 +48,9 @@ from scipy.special import log_ndtr
 from sklearn.metrics import silhouette_score
 
 from positronixlab.modularcluster.modularcluster_hdbscan import default_min_cluster_size
+
+logger = logging.getLogger(__name__)
+
 
 SplitCriterion = Literal["gmeans", "silhouette"]
 SPLIT_CRITERIA: tuple[SplitCriterion, ...] = ("gmeans", "silhouette")
@@ -333,7 +337,7 @@ class ModularClusterBisecting:
                 assert dist is not None
                 accept, node.split_statistic = self._silhouette_test(node, child_labels, dist)
             if self.verbose:
-                print(
+                logger.info(
                     f"node {nid} depth={node.depth} n={node.size} sizes={sizes.tolist()} "
                     f"stat={node.split_statistic} p={node.split_pvalue} -> {'split' if accept else 'keep'}"
                 )
@@ -372,7 +376,7 @@ class ModularClusterBisecting:
         self.best_score = score
         self.silhouette_scores = {k: score}
         if self.verbose:
-            print(f"Bisecting[{self.split_criterion}] K={k} depth={self.max_depth} silhouette={score:.4f}")
+            logger.info(f"Bisecting[{self.split_criterion}] K={k} depth={self.max_depth} silhouette={score:.4f}")
         return self
 
     def _score(self, xp: torch.Tensor, labels: torch.Tensor) -> float:

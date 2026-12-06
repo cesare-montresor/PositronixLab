@@ -4,7 +4,7 @@
 
 ## Architecture
 
-`MetaModel` follows a three-stage sequential topology designed for modular inspection (`ModularObserver` / `ModelMapper`) and symmetric autoencoder construction:
+`MetaModel` follows a three-stage sequential topology designed for modular inspection (`ModelProbe` / `ModelTopology`) and symmetric autoencoder construction:
 
 ```
               MetaModelConfig (BaseConfig)
@@ -69,7 +69,7 @@ Composable dataclass inheriting `BaseConfig` (`signature()`, `to_dict()`, `to_ya
 | | `output_dropout_every` | `int` | `0` | Dropout cadence for output blocks (`> 0` every `k` layers; `<= 0` disables). |
 | | `output_batch_norm` | `bool` | `True` | Include normalization in output blocks. |
 | | `output_residual` | `bool` | `True` | Wrap non-last output blocks in `ResNet` when `in_dim == out_dim`. |
-| Shared Block | `activation` | `str` | `"relu"` | One of `"relu"`, `"sigmoid"`, `"tanh"`, `"leaky_relu"`. |
+| Shared Block | `activation` | `str` | `"relu"` | One of `"relu"`, `"sigmoid"`, `"tanh"`, `"leaky_relu"`, `"elu"`. |
 | | `dropout` | `float` | `0.5` | Dropout probability. |
 | | `cnn_kernel_size` | `int` | `3` | Kernel size for `Conv2d` / `ConvTranspose2d`. |
 
@@ -85,8 +85,8 @@ Minimal base class fulfilling the `DeeplearningBase` / `DeeplearningTrain` contr
 |---|---|---|
 | `__init__` | `(name: str = None, device = None)` | Sets `self.name`, `self.timestamp`, `self.basepath = None`, and `self.device` (defaults to CUDA if available, else CPU). |
 | `model_path` | `(path = None) -> str` | Resolves absolute path to `<basepath>/<name>.pth` or `./checkpoint/<name>.pth` when `path` is `None`. |
-| `save` | `(path = None) -> str` | Saves `state_dict()` to resolved path (creates parent dirs). |
-| `load` | `(path = None) -> Optional[str]` | Loads `state_dict()` with `weights_only=True` if file exists (resolving via `model_path(path)`); returns `None` otherwise. |
+| `save` | `(path = None) -> str` | Atomically saves `state_dict()` (temp file + `os.replace`; creates parent dirs). |
+| `load` | `(path = None) -> str` | Loads `state_dict()` with `weights_only=True` (resolving via `model_path(path)`); raises `FileNotFoundError` if missing. |
 
 ### `MetaModel(BaseModel)`
 
@@ -95,7 +95,7 @@ Configurable 3-stage model (`nn_input -> nn_latent -> nn_output`) with an embedd
 | Member | Description |
 |---|---|
 | `TASK_LIST` | `['classification', 'regression', 'autoencoder']` |
-| `LAYER_TYPES` | `{'fc': nn.Linear, 'cnn': nn.Conv2d, 'decnn': nn.ConvTranspose2d, 'rnn': nn.RNN, 'transformer': nn.TransformerEncoder}` (`'fc'`, `'cnn'`, `'decnn'`, and `'rnn'` are implemented in `block_layer`). |
+| `LAYER_TYPES` | `{'fc': nn.Linear, 'cnn': nn.Conv2d, 'decnn': nn.ConvTranspose2d, 'rnn': nn.RNN}` (`'transformer'` is not implemented and rejected; `'rnn'` is experimental). Classification/regression output: the last block is a bare layer (raw logits, no activation/BatchNorm/dropout). `input_reduce_every` / `output_reduce_every` both halve width on every N-th layer (1-based). |
 | `__init__(name, config, device=None)` | Builds `criterion`, `nn_input`, `nn_latent`, `nn_output`, then moves to `device` if provided, else calls `to_gpu()`. |
 | `forward(x)` | Passes `x` through `nn_input -> nn_latent -> nn_output`. |
 | `loss(x, y, y_hat)` | Delegates to `self.criterion.loss(x, y, y_hat)`. |
@@ -105,7 +105,7 @@ Configurable 3-stage model (`nn_input -> nn_latent -> nn_output`) with an embedd
 | `layer_size(layer)` | Returns `(in_dim, out_dim)` for `nn.Linear`, `nn.Conv{1,2,3}d`, `nn.ConvTranspose{1,2,3}d`, and `nn.RNN`/`nn.LSTM`/`nn.GRU`. |
 | `get_model_size() -> float` | Total parameter + buffer memory in MB. |
 | `nmum_fop() -> int` | Rough MAC/parameter count across `nn.Linear`, `nn.Conv{1,2,3}d`, and `nn.RNN`/`nn.LSTM`/`nn.GRU` layers (note typo in method name). |
-| `print()` | Lazy-imports `torchsummary.summary(...)` (optional dependency) and prints model size. |
+| `print(input_size=None)` | Lazy-imports `torchsummary.summary(...)` (optional dependency) and prints model size. `input_size` defaults to `(input_data_shape,)`; conv models must pass `(C, H, W)`. |
 
 ### `ResNet(nn.Module)`
 
@@ -124,7 +124,7 @@ Residual wrapper: `ResNet(module)` wraps an `nn.Module` (or `OrderedDict`, conve
 
 ### `MetaMetric(config, metric_type=None)`
 
-- Defaults `metric_type` by `config.task`: `"classification" -> "accuracy"`, `"segmentation" -> "ioU"`, anything else `-> "f1_score"`.
+- Defaults `metric_type` by `config.task`: `"classification" -> "accuracy"`, `"segmentation" -> "ioU"`, `"regression"`/`"autoencoder" -> "mse"`, anything else `-> "f1_score"`. Also supports `"mae"`; custom metrics may return floats.
 - `metric(x, y, y_hat) -> Tensor` computes the detached metric tensor.
 
 ---

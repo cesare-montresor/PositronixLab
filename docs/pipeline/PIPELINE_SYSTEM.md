@@ -2,7 +2,7 @@
 
 The `positronixlab.pipeline` package provides two layers:
 
-1. **Composable Configuration (`BaseConfig`, `PipelineConfig`, `PipelineConfigV1`, `PipelineConfigV2`)** — flat, typed dataclasses with deterministic hashing, immutable updates, and JSON/YAML persistence.
+1. **Composable Configuration (`BaseConfig`, `PipelineConfig`)** — flat, typed dataclasses with deterministic hashing, immutable updates, and JSON/YAML persistence.
 2. **Multiprocess Execution Orchestration (`Pipeline`, `PipelineOptions`)** — a generic abstract base class wrapping `parallelazy.PluginManager` to manage plugin lifecycles, shared environment state, polling/timeouts, monitoring, and error collection.
 
 ---
@@ -25,14 +25,6 @@ classDiagram
     class PipelineConfig {
         +Optional~int~ seed
         +Optional~str~ device
-    }
-
-    class PipelineConfigV1 {
-        +...V1 ModularSpace fields...
-    }
-
-    class PipelineConfigV2 {
-        +...V2 LayerSpace/SpaceStep fields...
     }
 
     class ManagerOptions {
@@ -71,8 +63,6 @@ classDiagram
     }
 
     BaseConfig <|-- PipelineConfig
-    PipelineConfig <|-- PipelineConfigV1
-    PipelineConfig <|-- PipelineConfigV2
     ManagerOptions <|-- PipelineOptions
     Pipeline --> PipelineConfig : publishes to env["pipeline_config"]
     Pipeline --> PipelineOptions : configures PluginManager & wait()
@@ -89,13 +79,12 @@ classDiagram
 
 | File | Exports | Purpose |
 |---|---|---|
-| `positronixlab/pipeline/__init__.py` | `BaseConfig` (eager); `Pipeline`, `PipelineConfig`, `PipelineOptions`, `PipelineConfigV1`, `PipelineConfigV2` (lazy) | Package entry point using PEP 562 `__getattr__` so importing `BaseConfig` (or `PipelineConfig` / `V1` / `V2`) avoids loading `parallelazy`. |
+| `positronixlab/pipeline/__init__.py` | `BaseConfig` (eager); `Pipeline`, `PipelineConfig`, `PipelineOptions` (lazy) | Package entry point using PEP 562 `__getattr__` so importing `BaseConfig` (or `PipelineConfig`) avoids loading `parallelazy`. |
 | `positronixlab/pipeline/config.py` | `BaseConfig` | Framework-independent dataclass base used by all composable domain config mixins (`DataConfig`, `TrainConfig`, `MetaModelConfig`, `LayerSpaceConfig`, `PipelineConfig`). |
 | `positronixlab/pipeline/pipeline_config.py` | `PipelineConfig` (eager); `PipelineOptions` (lazy) | Minimal `parallelazy`-free `PipelineConfig` base (`seed`, `device`), with a PEP 562 lazy re-export of `PipelineOptions` (guarded by `TYPE_CHECKING`). |
 | `positronixlab/pipeline/pipeline_options.py` | `PipelineOptions` | `parallelazy.plugin_data.ManagerOptions` subclass for runtime execution controls. |
 | `positronixlab/pipeline/pipeline.py` | `Pipeline` | Generic ABC wrapping `parallelazy.PluginManager`. Subclassed by `positronixlab.nas.trial_pipeline.TrialPipeline` and concrete pipelines in `AtlasCompose`. |
-| `positronixlab/pipeline/pipeline_config_v1.py` | `PipelineConfigV1` | Flat monolithic config for `ModularSpace` (V1). |
-| `positronixlab/pipeline/pipeline_config_v2.py` | `PipelineConfigV2` | Flat monolithic config for `LayerSpace` + `SpaceStep` (V2). |
+| `positronixlab/pipeline/pipeline_config_v1.py` | `PipelineConfigV1` (not exported) | Legacy flat config kept only so the retired `ModularSpace` / `AtlasCheck` stay runnable. |
 
 ---
 
@@ -173,4 +162,4 @@ __init__(config, options)
 
 ## Further Reading
 
-- See [`reports/open/pipeline_analysis.md`](file:///home/cesare/Projects/PositronixLab/reports/open/pipeline_analysis.md) for the historical design analysis and refactor notes.
+- See [`reports/solved/pipeline_solved.md`](../../reports/solved/pipeline_solved.md) for the historical design analysis and refactor notes.

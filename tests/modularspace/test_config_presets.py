@@ -49,7 +49,6 @@ def test_presets_list_and_get_preset_isolation():
     names = list_presets()
     assert names == sorted(PRESETS.keys())
     assert set(names) >= {
-        "v1_centers",
         "distance_sigreg_centers",
         "distance_sigreg_positions",
         "softmax_ce",

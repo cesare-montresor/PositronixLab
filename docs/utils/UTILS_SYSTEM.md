@@ -34,8 +34,9 @@ reports/open/utils_analysis.md
 | | `get_thread_name` | `()` | Returns normalized lowercase current thread name (extracts `(...)` target if present). |
 | | `module_name` | `(module)` | Returns `module.__class__.__module__` for an object instance. |
 | | `class_name` | `(module)` | Returns `module.__class__.__name__` for an object instance. |
-| **Tensor Validation & Debug** | `is_valid_tensor` | `(tensor: torch.Tensor)` | Returns `True` if valid, else reason string (`"none"`, `"not_tensor"`, `"empty"`, `"nan"`, `"inf"`). |
-| | `assert_tensor` | `(tensor: torch.Tensor, name="tensor")` | Raises `ValueError` if `is_valid_tensor(tensor) is not True`. |
+| **Tensor Validation & Debug** | `is_valid_tensor` | `(tensor) -> bool` | `True` for a non-empty, finite tensor, else `False`. |
+| | `tensor_invalid_reason` | `(tensor) -> str \| None` | Reason (`"none"`, `"not_tensor"`, `"empty"`, `"nan"`, `"inf"`) or `None` when valid. |
+| | `assert_tensor` | `(tensor: torch.Tensor, name="tensor")` | Raises `ValueError` with the reason if invalid. |
 | | `check_tensor` | `(tensor, name="tensor", debug: bool \| None = None)` | Checks `debug` (defaulting dynamically to module `utils.debug`) and raises `ValueError` on NaN/Inf. |
 | | `info_tensor` | `(tensor, name="tensor", threshold=1e-10, debug: bool \| None = None)` | Prints shape, min, max, mean, NaN/Inf flags, and near-zero count when enabled; safely handles empty (`numel == 0`), integer, and bool tensors. |
 | | `safe_tensor` | `(val: Any) -> torch.Tensor` | Converts tensors, scalars, NumPy arrays, or iterables into a CPU 1D+ `torch.Tensor`. |
@@ -71,6 +72,7 @@ Importing `positronixlab.utils` eagerly imports `torch`, `numpy`, `yaml` (PyYAML
 ## 5. Operational Caveats
 
 - **Process-wide FD redirection**: `suppress_output()` is thread-safe and re-entrant across nested/concurrent callers and flushes Python stdio on entry/exit, but OS-level fd `1`/`2` redirection still affects all threads while active.
-- **Truthiness of `is_valid_tensor()`**: Always check `is_valid_tensor(t) is True`, never `if is_valid_tensor(t):`, because failure codes are non-empty (truthy) strings.
+- **`check_tensor()` / `info_tensor()`** log through the `positronixlab.utils.utils` logger (INFO; ERROR on NaN/Inf), not `print`; configure logging to see them.
+- **`safe_tensor()`** raises `TypeError` for strings, ragged or non-numeric input (no silent fallback).
 - **PyTorch `weights_only=True`**: `load_data()` defaults to `weights_only=True` for `.pt`/`.pth` files; pass `weights_only=False` (or `map_location=...`) via `**kwargs` when loading arbitrary checkpoints.
 - See [`reports/open/utils_analysis.md`](file:///home/cesare/Projects/PositronixLab/reports/open/utils_analysis.md) for historical audit notes.

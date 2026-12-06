@@ -13,7 +13,6 @@ from .space_step import SpaceStep, SpaceStepSpec
 
 _LAZY_EXPORTS = {
     "ModularOverSpace": ("positronixlab.modularspace.modularoverspace", "ModularOverSpace"),
-    "ModularSpace": ("positronixlab.modularspace.modularspace", "ModularSpace"),
 }
 
 
@@ -36,7 +35,6 @@ __all__ = [
     "LayerSpaceConfig",
     "LayerStopDecision",
     "ModularOverSpace",
-    "ModularSpace",
     "PRESETS",
     "SpaceEarlyStopConfig",
     "SpaceEarlyStopper",

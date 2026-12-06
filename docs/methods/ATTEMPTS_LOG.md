@@ -34,6 +34,7 @@ Format: **date — what** (repo) · setup · outcome · evidence · decision.
 **2026-12-04 — Centre repulsion retired** (AtlasCompose)
 - Reason: it only broke the symmetry of the original zero-initialised embedding; the ablation shows it costs retention; SIGReg/VICReg cover anti-collapse.
 - Decision: `loss_centers` fixed at 0 in tuning; `repulsion_mode` no longer searched. The loss stays in the library.
+- 2026-12-06: unplugged entirely. `SpaceStep`, `LayerSpace`, `LayerSpaceConfig`, the presets (`v1_centers` removed) and the templates no longer know `loss_centers`; `spacemath.loss_centers_repulsion` stays as a primitive (legacy `ModularSpace` keeps its own inline version).
 
 **2026-12-05 — Hierarchical search space** (AtlasCompose)
 - Change: Ax dependent parameters so each setting is sampled only where it acts; option families where options share a child (Ax refuses a dependent under two values of one parent); embedding size width-relative only (`sqrt`/`log2` × `dim_factor`); 200 trials, 30 random.
@@ -91,3 +92,7 @@ Format: **date — what** (repo) · setup · outcome · evidence · decision.
 - Controls and diagnostics: Phase 3 evaluates `coact_spectral` (co-activation graph clustered directly, same readout); every run logs `atlas_unit_participation` (hub units) and `atlas_k_stability`.
 - Synthetic clusterer benchmark (planted Gaussians, d = 16, ARI): bisecting G-means 0.95–1.00 on separated data with the right K (k-means 0.78–0.90, over-estimates K; HDBSCAN 1.00); on overlapping data at n = 800 k-means is best (0.71–0.91 vs 0.57–0.60). Time ≈ k-means, 2–4× faster than HDBSCAN.
 - Not done: per-unit threshold calibrated once on a calibration pass (the in-batch version, `unit_top_k`, is searched). Outcome: pending the server run.
+
+**2026-12-06 — Legacy v1 code retired, kept for the record** (PositronixLab `spacemath/spacemath.py`, `modularspace/modularspace.py`, `tasks/compositionality/`)
+- Change: v1 `SpaceMath` scoring, v1 `ModularSpace` (inline centre/batch losses) and the compositionality prototype (`AtlasCheck`, `WeightmaskCheck`, `CompositionalityPipeline`) unexported and marked retired; still importable by full path and tested. Plumbing removed: observer v1 (`ModelMapper`, `ModularObserver`, `LayerObserver`; `AtlasCheck` now uses plain forward hooks), `PipelineConfigV2`. `PipelineConfigV1` kept unexported as the config of the retired code.
+- Why: superseded by `LayerSpace` + `SpaceStep`, `modelprobe`, `cluster_readout` and the Csordás/Lepori baselines; nothing live imported them.

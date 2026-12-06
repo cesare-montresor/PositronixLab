@@ -1,5 +1,6 @@
 """Unit tests for positronixlab.utils.utils."""
 
+import logging
 import os
 import random
 import subprocess
@@ -190,6 +191,9 @@ def test_session_path_create_cache_and_force(tmp_path, monkeypatch):
         ("getHTTP2Response", "get-http2-response", "get_http2_response"),
         ("simple", "simple", "simple"),
         ("", "", ""),
+        ("Foo_Bar", "foo_bar", "foo_bar"),
+        ("_Private", "_private", "_private"),
+        ("my-ClassName", "my-class-name", "my-class_name"),
     ],
 )
 def test_camel_conversions(src, expected_kebab, expected_snake):
@@ -227,12 +231,17 @@ def test_module_and_class_name():
 
 def test_is_valid_tensor_cases():
     assert is_valid_tensor(torch.tensor([1.0, 2.0])) is True
-    assert is_valid_tensor(None) == "none"
-    assert is_valid_tensor([1.0, 2.0]) == "not_tensor"
-    assert is_valid_tensor(torch.empty(0)) == "empty"
-    assert is_valid_tensor(torch.tensor([1.0, float("nan")])) == "nan"
-    assert is_valid_tensor(torch.tensor([1.0, float("inf")])) == "inf"
-    assert is_valid_tensor(torch.tensor([1.0, float("-inf")])) == "inf"
+    assert utils.tensor_invalid_reason(torch.tensor([1.0, 2.0])) is None
+    for bad, reason in (
+        (None, "none"),
+        ([1.0, 2.0], "not_tensor"),
+        (torch.empty(0), "empty"),
+        (torch.tensor([1.0, float("nan")]), "nan"),
+        (torch.tensor([1.0, float("inf")]), "inf"),
+        (torch.tensor([1.0, float("-inf")]), "inf"),
+    ):
+        assert is_valid_tensor(bad) is False
+        assert utils.tensor_invalid_reason(bad) == reason
 
 
 def test_assert_tensor_passes_and_raises():
@@ -278,25 +287,28 @@ def test_check_tensor_raises_on_nan_and_inf_when_debug_true():
         check_tensor(torch.tensor([float("inf")]), name="inf_t", debug=True)
 
 
-def test_info_tensor_prints_stats_when_debug_true(capsys):
+def test_info_tensor_prints_stats_when_debug_true(caplog):
+    caplog.set_level(logging.INFO, logger=utils.__name__)
     info_tensor(torch.tensor([0.0, 1.0, 2.0]), name="sample", debug=True)
-    out = capsys.readouterr().out
+    out = caplog.text
     assert "Tensor: sample" in out
     assert "Shape: torch.Size([3])" in out
     assert "Zeros: 1" in out
 
 
-def test_check_tensor_forwards_debug_to_info_tensor(capsys):
+def test_check_tensor_forwards_debug_to_info_tensor(caplog):
+    caplog.set_level(logging.INFO, logger=utils.__name__)
     with pytest.raises(Exception):
         check_tensor(torch.tensor([float("nan")]), name="broken", debug=True)
-    out = capsys.readouterr().out
+    out = caplog.text
     assert "Tensor: broken" in out
 
 
-def test_info_tensor_respects_module_debug_flag(monkeypatch, capsys):
+def test_info_tensor_respects_module_debug_flag(monkeypatch, caplog):
+    caplog.set_level(logging.INFO, logger=utils.__name__)
     monkeypatch.setattr(utils, "debug", True)
     info_tensor(torch.tensor([1.0, 2.0]), name="runtime_dbg")
-    out = capsys.readouterr().out
+    out = caplog.text
     assert "Tensor: runtime_dbg" in out
 
 
@@ -500,6 +512,12 @@ def test_safe_tensor_conversions():
     assert torch.equal(safe_tensor([1, 2, 3]), torch.tensor([1, 2, 3]))
     arr = np.array([[1.0, 2.0], [3.0, 4.0]], dtype=np.float32)
     assert torch.equal(safe_tensor(arr), torch.tensor([[1.0, 2.0], [3.0, 4.0]]))
+    assert torch.equal(safe_tensor(np.array(1.5)), torch.tensor([1.5]))
+
+    # Non-numeric / ragged input fails loudly instead of a silent fallback
+    for bad in ("3.5", [[1, 2], [3]], [object()]):
+        with pytest.raises(TypeError, match="safe_tensor"):
+            safe_tensor(bad)
 
 
 # ---------------------------------------------------------------------------

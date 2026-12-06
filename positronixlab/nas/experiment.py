@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import gc
-import json
 import logging
 import os
 import time
@@ -36,8 +35,9 @@ from positronixlab.nas.trial_pipeline import (
     TrialResult,
     is_oom_error,
 )
-from positronixlab.pipeline.pipeline_config import PipelineOptions
+from positronixlab.pipeline.pipeline_options import PipelineOptions
 from positronixlab.template.template_base import TemplateBase
+from positronixlab.utils.utils import atomic_write_json
 
 logger = logging.getLogger(__name__)
 
@@ -53,6 +53,21 @@ def _release_cuda_cache() -> None:
             torch.cuda.empty_cache()
     except Exception:
         logger.debug("Failed to release CUDA cache", exc_info=True)
+
+
+def _ax_experiment(client: Client) -> Any:
+    """Return the core Ax ``Experiment`` behind ``client``.
+
+    The Ax 1.x ``Client`` API exposes no public accessor for trial statuses, arm
+    parameters or raw data, so this reads the private ``client._experiment``. Keep
+    every such access here so an Ax upgrade only needs one fix.
+    """
+    return client._experiment
+
+
+def _params_key(params: Mapping[str, Any]) -> tuple[tuple[str, str], ...]:
+    """Hashable, order-independent signature of an arm parameterization."""
+    return tuple(sorted((str(k), repr(v)) for k, v in params.items()))
 
 
 def _ensure_sqlite_db(url: str) -> None:
@@ -120,6 +135,8 @@ class Experiment(Generic[TConfig]):
             raise ValueError("Provide either `trial_pipeline_cls` or `eval_fn`.")
         if oom_final_status not in ("abandoned", "failed"):
             raise ValueError("`oom_final_status` must be 'abandoned' or 'failed'.")
+        if reconcile_running not in ("fail", "abandon"):
+            raise ValueError("`reconcile_running` must be 'fail' or 'abandon'.")
 
         self.name = name
         self.template = template
@@ -216,7 +233,7 @@ class Experiment(Generic[TConfig]):
         """Handle trials left in RUNNING state if a previous process crashed."""
         running_indices = [
             idx
-            for idx, trial in client._experiment.trials.items()
+            for idx, trial in _ax_experiment(client).trials.items()
             if trial.status == TrialStatus.RUNNING
         ]
         if not running_indices:
@@ -263,6 +280,9 @@ class Experiment(Generic[TConfig]):
         """
         Attach completed trials from a prior SQLite Ax experiment as warm-start
         observations. Returns the number of trials attached.
+
+        Idempotent: a prior trial whose parameters already belong to a COMPLETED
+        trial of this experiment (e.g. from an earlier warm start) is skipped.
         """
         prior_url = f"sqlite:///{os.path.abspath(prior_db_path)}"
         _ensure_sqlite_db(prior_url)
@@ -272,7 +292,7 @@ class Experiment(Generic[TConfig]):
                 experiment_name=prior_experiment_name,
                 storage_config=prior_storage,
             )
-            prior_exp = prior_client._experiment
+            prior_exp = _ax_experiment(prior_client)
             data_df = prior_exp.lookup_data().df
 
             extracted: list[tuple[dict[str, Any], dict[str, MetricValue]]] = []
@@ -301,8 +321,15 @@ class Experiment(Generic[TConfig]):
             # Re-bind Ax SQLAlchemy session factory back to this experiment's DB
             _ensure_sqlite_db(self._db_url)
 
+        seen = {
+            _params_key(trial.arm.parameters)
+            for trial in _ax_experiment(self.client).trials.values()
+            if trial.status == TrialStatus.COMPLETED and getattr(trial, "arm", None) is not None
+        }
         attached = 0
         for params, raw_data in extracted:
+            if _params_key(params) in seen:
+                continue
             new_idx = self.client.attach_trial(parameters=params)
             self.client.complete_trial(trial_index=new_idx, raw_data=raw_data)
             attached += 1
@@ -318,9 +345,10 @@ class Experiment(Generic[TConfig]):
     # -------------------------------------------------------------------------
     # Trial Execution Helpers
     # -------------------------------------------------------------------------
-    def _trial_dir(self, trial_index: int) -> str:
+    def _trial_dir(self, trial_index: int, *, create: bool = True) -> str:
         tdir = os.path.join(self.trials_dir, f"trial_{trial_index:03d}")
-        os.makedirs(tdir, exist_ok=True)
+        if create:
+            os.makedirs(tdir, exist_ok=True)
         return tdir
 
     def _build_trial_config(
@@ -396,7 +424,7 @@ class Experiment(Generic[TConfig]):
 
     def _current_concurrency(self, remaining: int) -> int:
         completed = sum(
-            1 for t in self.client._experiment.trials.values() if t.status == TrialStatus.COMPLETED
+            1 for t in _ax_experiment(self.client).trials.values() if t.status == TrialStatus.COMPLETED
         )
         init_budget = self.initialization_budget if self.initialization_budget is not None else 5
         in_init = completed < init_budget
@@ -460,7 +488,7 @@ class Experiment(Generic[TConfig]):
         while True:
             terminal_count = sum(
                 1
-                for t in self.client._experiment.trials.values()
+                for t in _ax_experiment(self.client).trials.values()
                 if t.status in (TrialStatus.COMPLETED, TrialStatus.ABANDONED, TrialStatus.EARLY_STOPPED)
             )
             remaining = n_trials - terminal_count
@@ -514,10 +542,11 @@ class Experiment(Generic[TConfig]):
 
             self.export_summary()
 
+            ax_trials = _ax_experiment(self.client).trials
             batch_completed = any(
-                self.client._experiment.trials[idx].status == TrialStatus.COMPLETED
+                ax_trials[idx].status == TrialStatus.COMPLETED
                 for idx in trials_batch
-                if idx in self.client._experiment.trials
+                if idx in ax_trials
             )
             if batch_completed:
                 consecutive_failures = 0
@@ -570,7 +599,7 @@ class Experiment(Generic[TConfig]):
                 fixed=fixed,
                 experiment_name=self.name,
                 trial_index=t_idx,
-                trial_dir=self._trial_dir(t_idx),
+                trial_dir=self._trial_dir(t_idx, create=False),
             )
             results.append((cfg, dict(item_pred), t_idx))
         return results
@@ -617,14 +646,13 @@ class Experiment(Generic[TConfig]):
                 }
             )
 
-        with open(os.path.join(self.best_dir, "best_summary.json"), "w", encoding="utf-8") as f:
-            json.dump(
-                {
-                    "experiment_name": self.name,
-                    "objective": self.objective,
-                    "best_trials": summary_entries,
-                },
-                f,
-                indent=2,
-            )
+        atomic_write_json(
+            os.path.join(self.best_dir, "best_summary.json"),
+            {
+                "experiment_name": self.name,
+                "objective": self.objective,
+                "best_trials": summary_entries,
+            },
+            sort_keys=False,
+        )
         return best_items

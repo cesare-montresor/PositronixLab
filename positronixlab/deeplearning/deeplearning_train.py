@@ -7,10 +7,13 @@ import torch
 from sklearn.metrics import confusion_matrix
 from torch import nn
 from torch.utils.data import DataLoader
-from tqdm.asyncio import tqdm
+from tqdm import tqdm
 
 from positronixlab.dataprovider.dataprovider import DataProvider
-from positronixlab.deeplearning.deeplearning_base import DeeplearningBase
+from positronixlab.deeplearning.deeplearning_base import (
+    DeeplearningBase,
+    resolve_model_device,
+)
 from positronixlab.pipeline import PipelineConfig
 
 logger = logging.getLogger(__name__)
@@ -31,7 +34,7 @@ class DeeplearningTrain:
     def __init__(self, config: PipelineConfig, model: nn.Module, dp: DataProvider, draft: bool = False):
         self.config = config
         self.model = model
-        self.device = model.device
+        self.device = resolve_model_device(model)
         self.dp = dp
         self.draft = draft
         
@@ -122,16 +125,12 @@ class DeeplearningTrain:
 
 
     def sanity_check(self, must_backward: bool = True):
-        backward_found = not must_backward
-        for metric in self.trainer.metrics.values():
-            if metric.get("backward", False):
-                backward_found = True
-                break
-
-        if not backward_found:
-            raise ValueError("No metric with backward=True found. Please add a metric with backward=True to perform training.")
         if len(self.trainer.metrics) == 0:
             raise ValueError("No metrics found. Please add at least one metric to perform training.")
+        if must_backward and not any(
+            metric.get("backward", False) for metric in self.trainer.metrics.values()
+        ):
+            raise ValueError("No metric with backward=True found. Please add a metric with backward=True to perform training.")
 
         
     def train(self, epoch_total: int) -> dict:
@@ -147,11 +146,16 @@ class DeeplearningTrain:
             self.history["val"].append(val_metrics)
 
             metrics_txt = " | ".join(f"{k}:{v:.5f}" for k, v in val_metrics.items())
-            print(f"\n[{epoch + 1}/{epoch_total}] Val {metrics_txt}")
+            logger.info("[%d/%d] Val %s", epoch + 1, epoch_total, metrics_txt)
 
-            if self.early_stop is not None and self.early_stop_metric in val_metrics:
+            if self.early_stop is not None:
+                if self.early_stop_metric not in val_metrics:
+                    raise KeyError(
+                        f"Early-stopping metric {self.early_stop_metric!r} is not among the "
+                        f"validation metrics {sorted(val_metrics)}; register it with add_metric()."
+                    )
                 if self.early_stop.should_stop(val_metrics[self.early_stop_metric]):
-                    print("[EarlyStop] Training stopped.")
+                    logger.info("[EarlyStop] Training stopped.")
                     break
 
         return self.history
@@ -187,8 +191,12 @@ class DeeplearningTrain:
                 for batch_idx, batch in enumerate(tqdm(dataloader, desc="Inference")):
                     if len(batch) == 3:
                         x, y, _ = batch
-                    else:
+                    elif len(batch) == 2:
                         x, y = batch
+                    else:
+                        raise ValueError(
+                            f"Expected a batch of (x, y) or (x, y, idx), got {len(batch)} elements."
+                        )
                     x = x.to(device=self.device)
                     y = y.to(device=self.device)
 
@@ -216,7 +224,7 @@ class DeeplearningTrain:
                     if self.draft:
                         draft_batches -= 1
                         if draft_batches <= 0:
-                            print('Draft inference: Early breaking.')
+                            logger.info("Draft inference: early breaking.")
                             break
         finally:
             if force_eval and was_training:
@@ -269,12 +277,15 @@ class EarlyStopping:
             self.num_resets += 1
             self.num_attempts = 0 #valid gain: reset counter
             self.metric_last = metric
-            logging.info(f'[EarlyStop] New best! {gain:+.4f} metric')
+            logger.info("[EarlyStop] New best! %+.4f metric", gain)
         else:
-            logging.info(f'[EarlyStop] No sufficient gain: {gain:+.4f} ({self.num_attempts}/{self.max_attempts})')
+            logger.info(
+                "[EarlyStop] No sufficient gain: %+.4f (%d/%d)",
+                gain, self.num_attempts, self.max_attempts,
+            )
 
         if self.num_attempts >= self.max_attempts:
-            logging.info('[EarlyStop] No gain. Stopping.')
+            logger.info("[EarlyStop] No gain. Stopping.")
             return True
 
         return False

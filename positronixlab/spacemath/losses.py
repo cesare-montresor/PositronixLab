@@ -61,18 +61,22 @@ def loss_batch_repulsion(
     Encourage different samples in the batch to occupy distinct regions.
     Returns mean pairwise repulsion across active batch centers.
     """
-    if centers_on.ndim == 3:
-        if mixed is not None:
-            pts = centers_on[mixed > 0]
-        else:
-            pts = centers_on.reshape(-1, centers_on.shape[-1])
-    else:
-        pts = centers_on[mixed > 0] if mixed is not None else centers_on
+    pts = centers_on.reshape(-1, centers_on.shape[-1]) if centers_on.ndim == 3 else centers_on
+    if mixed is None:
+        if pts.shape[0] <= 1:
+            return centers_on.new_zeros(())
+        dist = distance_pairwise(pts, pts, space_type=space_type, eps=eps)
+        return _apply_repulsion_mode(dist, repulsion_mode=repulsion_mode).mean()
 
-    if pts.shape[0] <= 1:
-        return centers_on.new_zeros(())
+    # Static-shape masked mean over active pairs (no boolean indexing: no host sync,
+    # compile-friendly). Equals the mean over ``pts[mixed > 0]`` pairs; 0 if <= 1 active.
+    active = (mixed > 0).reshape(-1)
+    count = active.sum().to(pts.dtype)
     dist = distance_pairwise(pts, pts, space_type=space_type, eps=eps)
-    return _apply_repulsion_mode(dist, repulsion_mode=repulsion_mode).mean()
+    rep = _apply_repulsion_mode(dist, repulsion_mode=repulsion_mode)
+    pair = active.unsqueeze(1) & active.unsqueeze(0)
+    mean = torch.where(pair, rep, torch.zeros_like(rep)).sum() / (count * count).clamp_min(1.0)
+    return torch.where(count > 1, mean, torch.zeros_like(mean))
 
 
 def loss_vicreg(

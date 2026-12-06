@@ -143,15 +143,22 @@ class TemplateBase:
         value: Any,
         parameter_type: ParameterType | str | None = None,
     ) -> TemplateBase:
-        """Store a fixed non-searchable parameter (removes any tunable param of the same name)."""
+        """Store a fixed non-searchable parameter (removes any tunable param of the same name).
+
+        ``parameter_type`` is accepted for signature symmetry with ``add_range`` /
+        ``add_choice`` and is ignored: fixed values are stored as given (the
+        ``TrialConfig`` dataclass coerces them on load).
+        """
+        del parameter_type  # documented no-op, kept for backward compatibility
         self.params.pop(name, None)
         self.fixed[name] = value
         return self
 
     def get_fixed(self, keys: Sequence[str] | None = None) -> dict[str, Any]:
+        """Deep copy of the fixed values (optionally restricted to *keys*)."""
         if keys is not None:
-            return {k: self.fixed[k] for k in keys if k in self.fixed}
-        return dict(self.fixed)
+            return {k: copy.deepcopy(self.fixed[k]) for k in keys if k in self.fixed}
+        return copy.deepcopy(self.fixed)
 
     def remove(self, name: str) -> TemplateBase:
         """Remove a parameter from both tunable and fixed dictionaries."""
@@ -314,7 +321,6 @@ class TemplateAtlas(TemplateDL):
 
         self.add_range("modular_space_loss_on", [0.0, 1.0], "float")
         self.add_range("modular_space_loss_off", [0.0, 1.0], "float")
-        self.add_range("modular_space_loss_centers", [0.0, 1.0], "float")
         self.add_range("modular_space_loss_batch", [0.0, 1.0], "float")
         self.add_range("modular_space_loss_alignment", [0.0, 1.0], "float")
 

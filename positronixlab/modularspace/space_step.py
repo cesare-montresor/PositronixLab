@@ -10,7 +10,6 @@ from torch import Tensor, nn
 from positronixlab.spacemath.contrast import ContrastResult, get_contrast
 from positronixlab.spacemath.losses import (
     loss_batch_repulsion,
-    loss_centers_repulsion,
     loss_sigreg,
     loss_sigreg_centers,
     loss_sigreg_clusters,
@@ -69,7 +68,6 @@ class SpaceStepSpec:
     # Scope & auxiliary loss weights (0.0 = disabled)
     loss_global: float = 1.0
     loss_cluster: float = 1.0
-    loss_centers: float = 0.0
     loss_batch: float = 0.0
     loss_sigreg: float = 1.0
     loss_vicreg: float = 0.0
@@ -122,7 +120,7 @@ class SpaceStepSpec:
         return cls.from_dict(data)
 
 
-# Maps flat PipelineConfigV2 field names -> SpaceStepSpec field names
+# Maps flat `modular_space_*` config field names (e.g. LayerSpaceConfig) -> SpaceStepSpec field names
 _CONFIG_KEY_MAP: dict[str, str] = {
     "modular_space_distance": "space_type",
     "modular_space_type": "space_type",
@@ -148,7 +146,6 @@ _CONFIG_KEY_MAP: dict[str, str] = {
     "modular_space_repulsion_mode": "repulsion_mode",
     "modular_space_loss_global": "loss_global",
     "modular_space_loss_cluster": "loss_cluster",
-    "modular_space_loss_centers": "loss_centers",
     "modular_space_loss_batch": "loss_batch",
     "modular_space_loss_sigreg": "loss_sigreg",
     "modular_space_sigreg_method": "sigreg_method",
@@ -293,20 +290,7 @@ class SpaceStep:
         # Primary contrast result for center-based auxiliary losses
         primary = cluster_res if cluster_res is not None else global_res
 
-        # 3) Center separation (on vs off center repulsion)
-        if s.loss_centers > 0.0 and global_res is not None:
-            l_centers = loss_centers_repulsion(
-                global_res.centers_on,
-                global_res.centers_off,
-                mixed=global_res.mixed,
-                space_type=self.space_type,
-                repulsion_mode=s.repulsion_mode,
-                eps=s.eps,
-            )
-            total_loss = total_loss + float(s.loss_centers) * l_centers
-            metrics["loss_centers"] = l_centers
-
-        # 4) Batch separation (inter-sample center repulsion)
+        # 3) Batch separation (inter-sample center repulsion)
         if s.loss_batch > 0.0 and primary is not None:
             l_batch = loss_batch_repulsion(
                 primary.centers_on,
@@ -318,7 +302,7 @@ class SpaceStep:
             total_loss = total_loss + float(s.loss_batch) * l_batch
             metrics["loss_batch"] = l_batch
 
-        # 5) SIGReg regularization (eager when dynamic masking is needed)
+        # 4) SIGReg regularization (eager when dynamic masking is needed)
         if s.loss_sigreg > 0.0:
             target = str(s.sigreg_target).strip().lower()
             if target == "positions":
@@ -376,7 +360,7 @@ class SpaceStep:
             total_loss = total_loss + float(s.loss_sigreg) * l_sigreg
             metrics["loss_sigreg"] = l_sigreg
 
-        # 6) VICReg regularization
+        # 5) VICReg regularization
         if s.loss_vicreg > 0.0:
             v_target = str(s.vicreg_target).strip().lower()
             if v_target == "positions":
@@ -405,7 +389,7 @@ class SpaceStep:
             total_loss = total_loss + float(s.loss_vicreg) * l_vicreg
             metrics["loss_vicreg"] = l_vicreg
 
-        # 7) Deterministic kernel uniformity on the sphere
+        # 6) Deterministic kernel uniformity on the sphere
         if s.loss_uniformity > 0.0:
             u_target = str(s.uniformity_target).strip().lower()
             u_kwargs: dict[str, Any] = dict(

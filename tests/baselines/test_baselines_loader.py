@@ -289,3 +289,21 @@ def test_lepori_simclr_model_loss_transfer_and_pretrain(tmp_path):
     assert 0.0 <= res["best_val_top5"] <= 1.0
     assert (tmp_path / "pretrain_out" / "backbone.pt").exists()
     assert (tmp_path / "pretrain_out" / "mlp.pt").exists()
+
+
+def test_model_loader_load_from_checkpoint_file_path(tmp_path):
+    kwargs = dict(n_inputs=8, n_outputs=3, layer_sizes=[12], device="cpu")
+    src = ModelLoader.create("csordas:mlp", **kwargs)
+    ckpt = tmp_path / "plain_state.pt"
+    torch.save(src.state_dict(), ckpt)
+
+    for path in (ckpt, str(ckpt)):
+        loaded = ModelLoader.load("csordas:mlp", checkpoint=path, strict=True, **kwargs)
+        for (name, a), (_, b) in zip(
+            src.state_dict().items(), loaded.state_dict().items(), strict=True
+        ):
+            assert torch.equal(a, b), name
+
+    loaded, mask = ModelLoader.load("csordas:mlp", checkpoint=ckpt, return_mask=True, **kwargs)
+    assert mask is None
+    assert torch.equal(loaded.layers[0].weight, src.layers[0].weight)

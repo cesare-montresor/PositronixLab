@@ -97,10 +97,17 @@ class TestBaseModel:
         assert torch.allclose(m.linear.weight, m2.linear.weight)
         assert torch.allclose(m.linear.bias, m2.linear.bias)
 
-    def test_load_missing_file_returns_none(self, tmp_path):
+    def test_load_missing_file_raises(self, tmp_path):
         m = _TinyModel(name="missing", device=torch.device("cpu"))
-        result = m.load(str(tmp_path / "does_not_exist.pth"))
-        assert result is None
+        with pytest.raises(FileNotFoundError):
+            m.load(str(tmp_path / "does_not_exist.pth"))
+
+    def test_save_overwrites_atomically_without_temp_leftovers(self, tmp_path):
+        m = _TinyModel(name="tiny", device=torch.device("cpu"))
+        m.basepath = str(tmp_path)
+        m.save()
+        m.save()
+        assert sorted(p.name for p in tmp_path.iterdir()) == ["tiny.pth"]
 
 
 class TestResNet:
@@ -179,8 +186,12 @@ class TestMetaMetric:
         assert iou.item() == pytest.approx(1.0 / 3.0, abs=1e-5)
 
         reg_metric = MetaMetric(MetaModelConfig(task="regression"))
-        assert reg_metric.metric_type == "f1_score"
-        f1 = reg_metric.metric(None, true, pred)
+        assert reg_metric.metric_type == "mse"
+        mse = reg_metric.metric(None, true, pred)
+        assert mse.item() == pytest.approx(0.5, abs=1e-5)
+
+        f1_metric = MetaMetric(MetaModelConfig(task="regression"), metric_type="f1_score")
+        f1 = f1_metric.metric(None, true, pred)
         assert f1.item() == pytest.approx(0.5, abs=1e-5)
 
     def test_unsupported_metric_raises(self):
@@ -192,6 +203,11 @@ class TestMetaMetric:
         m = MetaMetric(MetaModelConfig(), metric_type="my_metric")
         m.custom_metric("my_metric", lambda x, y, y_hat: torch.tensor(1.0))
         assert m.metric(None, None, None).item() == pytest.approx(1.0)
+
+    def test_custom_metric_may_return_float(self):
+        m = MetaMetric(MetaModelConfig(), metric_type="my_metric")
+        m.custom_metric("my_metric", lambda x, y, y_hat: 0.25)
+        assert m.metric(None, None, None) == pytest.approx(0.25)
 
 
 # ---------------------------------------------------------------------------
@@ -234,6 +250,21 @@ class TestMetaModel:
         loss.backward()
         assert any(p.grad is not None for p in model.parameters())
 
+    def test_classification_last_layer_emits_raw_logits(self):
+        cfg = MetaModelConfig(
+            input_data_shape=8,
+            input_hidden_dim=8,
+            output_data_shape=4,
+            output_num_layers=2,
+            output_batch_norm=True,
+        )
+        model = MetaModel("logits", cfg, device="cpu")
+        last = model.nn_output[-1]
+        assert list(dict(last.named_children())) == ["layer"]
+        assert hasattr(model.nn_output[0], "activation") or hasattr(
+            getattr(model.nn_output[0], "module", None), "activation"
+        )
+
     def test_fc_autoencoder_mirrors_encoder_and_reconstructs(self):
         cfg = MetaModelConfig(
             task="autoencoder",
@@ -256,7 +287,7 @@ class TestMetaModel:
         loss = model.loss(x, None, recon)
         assert torch.isfinite(loss)
 
-    @pytest.mark.parametrize("activation", ["relu", "sigmoid", "tanh", "leaky_relu"])
+    @pytest.mark.parametrize("activation", ["relu", "sigmoid", "tanh", "leaky_relu", "elu"])
     def test_supported_activations(self, activation):
         cfg = MetaModelConfig(
             input_data_shape=8,
@@ -279,6 +310,9 @@ class TestMetaModel:
 
         with pytest.raises(ValueError, match="Model type must be one of"):
             MetaModel("bad", MetaModelConfig(model_type="gnn"))
+
+        with pytest.raises(ValueError, match="Model type must be one of"):
+            MetaModel("bad", MetaModelConfig(model_type="transformer"))
 
         with pytest.raises(ValueError, match="Unsupported activation"):
             MetaModel("bad", MetaModelConfig(activation="gelu"))

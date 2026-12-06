@@ -15,7 +15,7 @@ from positronixlab.modularspace.early_stopping import (
 )
 from positronixlab.modularspace.space_step import SpaceStep, SpaceStepSpec
 from positronixlab.spacemath.space_type import SpaceType
-from positronixlab.spacemath.spacemath import ActivationType
+from positronixlab.spacemath.types import ActivationType
 from positronixlab.spacemath.weighting import stats_update_, stats_update_ema_
 
 
@@ -67,7 +67,6 @@ class LayerSpace:
         # Conditional loss weights (0.0 = disabled / skipped)
         loss_global: float | None = None,
         loss_cluster: float | None = None,
-        loss_centers: float | None = None,
         loss_batch: float | None = None,
         loss_sigreg: float | None = None,
         loss_vicreg: float | None = None,
@@ -152,7 +151,6 @@ class LayerSpace:
         # Conditional loss weights (0.0 disables the term completely)
         self.loss_global = float(_pick(loss_global, "modular_space_loss_global", 1.0))
         self.loss_cluster = float(_pick(loss_cluster, "modular_space_loss_cluster", 1.0))
-        self.loss_centers = float(_pick(loss_centers, "modular_space_loss_centers", 0.0))
         self.loss_batch = float(_pick(loss_batch, "modular_space_loss_batch", 0.0))
         self.loss_sigreg = float(_pick(loss_sigreg, "modular_space_loss_sigreg", 1.0))
         self.loss_vicreg = float(_pick(loss_vicreg, "modular_space_loss_vicreg", 0.0))
@@ -230,7 +228,6 @@ class LayerSpace:
             repulsion_mode=self.repulsion_mode,
             loss_global=self.loss_global,
             loss_cluster=self.loss_cluster,
-            loss_centers=self.loss_centers,
             loss_batch=self.loss_batch,
             loss_sigreg=self.loss_sigreg,
             loss_vicreg=self.loss_vicreg,
@@ -421,7 +418,6 @@ class LayerSpace:
             unit_mask=unit_mask,
             enable_cluster=self._cluster_enabled_for_layer(layer_id),
         )
-        self._last_losses[layer_id] = float(loss.detach().item())
 
         if loss.requires_grad and not self.early_stopper.is_frozen(layer_id):
             optimizer.zero_grad(set_to_none=True)
@@ -431,7 +427,10 @@ class LayerSpace:
                 with torch.no_grad():
                     positions.copy_(F.normalize(positions, p=2, dim=-1, eps=self.eps))
 
-        losses_dict = {name: val.detach().cpu().numpy() for name, val in metrics.items()}
+        # One batched device->host copy for the loss and every metric (instead of a sync
+        # before backward plus one per metric); same values and types as before.
+        loss_host, losses_dict = _metrics_to_host(loss, metrics)
+        self._last_losses[layer_id] = loss_host
         stats_copy = None if stats is None else stats.detach().cpu().numpy()
         return losses_dict, positions.detach(), stats_copy
 
@@ -469,3 +468,16 @@ class LayerSpace:
                     positions.copy_(decision.restored_positions.to(device=positions.device, dtype=positions.dtype))
             decisions[layer_id] = decision
         return decisions
+
+
+def _metrics_to_host(loss: Tensor, metrics: dict[str, Tensor]) -> tuple[float, dict[str, Any]]:
+    """Return ``(float(loss), {name: metric as numpy})`` with a single device->host copy
+    when every value is a 0-d tensor of the loss's dtype/device (per-value copies otherwise)."""
+    values = [loss.detach(), *(v.detach() for v in metrics.values())]
+    if all(
+        isinstance(v, Tensor) and v.ndim == 0 and v.dtype == values[0].dtype and v.device == values[0].device
+        for v in values
+    ):
+        host = torch.stack(values).cpu()
+        return float(host[0]), {name: host[i + 1].numpy() for i, name in enumerate(metrics)}
+    return float(values[0].item()), {name: v.cpu().numpy() for name, v in zip(metrics, values[1:], strict=True)}

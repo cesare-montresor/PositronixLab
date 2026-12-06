@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+import torch
 from torch import nn
 
 if TYPE_CHECKING:
@@ -54,9 +55,10 @@ class MetaMetric:
                 self.metric_type = 'accuracy'
             elif self.task == 'segmentation':
                 self.metric_type = 'ioU'
+            elif self.task in ('regression', 'autoencoder'):
+                self.metric_type = 'mse'
             else:
-                self.metric_type = 'f1_score'  # Default metric for regression
-          # Use task as metric type for simplicity
+                self.metric_type = 'f1_score'
 
     def custom_metric(self, name, function):
         self.custom_metrics[name] = function
@@ -64,8 +66,11 @@ class MetaMetric:
     def metric(self, x, y, y_hat):
         result = None 
         if self.metric_type == 'f1_score':
-            torch_f1_score = (2 * (y_hat * y).sum()) / ((y_hat + y).sum() + 1e-8)
-            result = torch_f1_score.detach()
+            result = (2 * (y_hat * y).sum()) / ((y_hat + y).sum() + 1e-8)
+        elif self.metric_type == 'mse':
+            result = nn.functional.mse_loss(y_hat, y)
+        elif self.metric_type == 'mae':
+            result = nn.functional.l1_loss(y_hat, y)
         elif self.metric_type == 'accuracy':
             torch_accuracy = (y_hat.argmax(dim=1) == y).float().mean()
             result = torch_accuracy
@@ -79,4 +84,4 @@ class MetaMetric:
         else:
             raise ValueError(f"Unsupported metric type: {self.metric_type}")
 
-        return result.detach()
+        return result.detach() if isinstance(result, torch.Tensor) else result

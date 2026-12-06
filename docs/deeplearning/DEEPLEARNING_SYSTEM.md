@@ -1,6 +1,6 @@
 # PositronixLab DeepLearning System
 
-Callback-driven training, validation, and evaluation engine for PyTorch models in `positronixlab`. Designed to decouple model optimization loops from downstream observers (e.g. `ModularObserver`, `ModularSpace`, stats streams) via lightweight lifecycle hooks.
+Callback-driven training, validation, and evaluation engine for PyTorch models in `positronixlab`. Designed to decouple model optimization loops from downstream observers (e.g. `ModelProbe`, `LayerSpace`, stats streams) via lightweight lifecycle hooks.
 
 ## Architecture
 
@@ -78,8 +78,8 @@ Composable dataclass mixin inheriting serialization (`to_dict`, `from_dict`, `to
 | `name` *(inherited)* | `str` | `"default_config"` | Config identifier. |
 | `optimizer` | `str` | `"adamw"` | Optimizer name (`"adamw"`, `"sgd"`, `"adam"`). |
 | `learning_rate` | `float` | `0.001` | Optimizer learning rate. |
-| `epochs` | `int` | `10` | Training epoch count (not automatically read by `train()`). |
-| `train_epochs` | `int` | `10` | Legacy duplicate of `epochs`. |
+| `epochs` | `int` | `10` | Legacy alias of `train_epochs` (not automatically read by `train()`). |
+| `train_epochs` | `int` | `10` | Canonical epoch count (templates, `PipelineConfig`). If only one of `epochs`/`train_epochs` differs from the default, `__post_init__` syncs the other. |
 
 ---
 
@@ -143,7 +143,7 @@ DeeplearningTrain(config: PipelineConfig, model: nn.Module, dp: DataProvider, dr
 - `add_early_stopping(max_attempts=3, min_gain=0.01, metric="loss", minimize=None)`: attaches an `EarlyStopping` instance monitoring `val_metrics[metric]`. When `minimize is None`, auto-infers `minimize = "loss" in metric.lower()`.
 - `on_prediction / on_batch_start(cb, with_data=False, phase="both") / on_batch_end(cb, with_metrics=False, phase="both") / on_epoch_start / on_epoch_end(..., phase="both")`: validates `phase` (`"train"`, `"val"`, or `"both"`, raising `ValueError` otherwise) and forwards callbacks (including `with_data` on `on_batch_start`) to `trainer`, `validator`, or both.
 - `sanity_check(must_backward=True)`: verifies at least one metric (and one `backward=True` metric when `must_backward=True`) is registered.
-- `train(epoch_total: int) -> dict`: runs `epoch_total` epochs (forced to `1` when `draft=True`) of train + validate, appends to `self.history`, and checks early stopping.
+- `train(epoch_total: int) -> dict`: runs `epoch_total` epochs (forced to `1` when `draft=True`) of train + validate, appends to `self.history`, and checks early stopping (raises `KeyError` if the early-stopping metric is not a registered validation metric).
 - `validate(epoch=0, epoch_total=1) -> dict`: runs one validation epoch on `dp.val`.
 - `inference(dataloader=None, compute_cm=False, force_eval=True, on_batch_end=None) -> tuple[float, float | None, float, np.ndarray | None]`:
   Standalone `torch.no_grad()` evaluation returning `(avg_loss, accuracy, avg_forward_time_per_sample, confusion_matrix)`.
@@ -181,5 +181,5 @@ Reference inventory of all training, pretraining, mask-optimization, and evaluat
 | `positronixlab/baselines/csordas/discoverer.py:CsordasGumbelDiscoverer.discover` | Mask Train (frozen base model) | `Adam` over Gumbel-Sigmoid mask logits minimizing `task_loss + (mask_loss_weight / B) * sum(logits)`. | Mask-only optimization loop; shares batch/loss pattern with `NeuroSurgeonDiscoverer`. |
 | `positronixlab/tasks/benchmarks.py:ModularityBenchmark.evaluate_mask` | Eval (`torch.no_grad()`) | Evaluates a `model` under `MaskApplier` (`retain`, `zero_ablate`, `random_ablate`, `randomly_sampled`, `complement_sampled`) over a dataloader, returning a `SubnetworkEvalResult` (per-mode accuracies, off-target accuracies, sparsity/unit/weight counts, and `selectivity`). | Could delegate to a shared `DeeplearningEval` / evaluator once `loss_fn` & non-`MetaModel` `SOTAModel` contracts are unified. |
 | `positronixlab/tasks/atlas_discoverer.py:AtlasDiscoverer.discover` / `discover_subtasks` | Forward collection + decoupled space optimization | Runs `torch.no_grad()` forward passes through a zero-mutation `ModelProbe` (FX side-tap or async-hook fallback) to collect activations, then steps `LayerSpace` + K-Means. | Observation-only on the main model; main weights are never updated. |
-| `positronixlab/modularspace/layerspace.py` & `modularspace.py` | Decoupled space-position optimization | Per-layer `Adam` optimizing `positions: [num_cus, modular_space_size]` on detached activation scores (`loss.backward()`, `optimizer.step()`). | Intentionally decoupled from `DeeplearningTrain` (separate graph & optimizer per layer). |
-| `positronixlab/tasks/compositionality/weightmask_check.py:WeightmaskCheck.run` & `compositionality.py:CompositionalityCheck.evaluate_masked_runs` | Legacy prototype Train + Eval | Earlier prototype mask-training (`Adam`) and masked-evaluation loops superseded by `CsordasGumbelDiscoverer` and `ModularityBenchmark`. | Candidate for deprecation/removal during refactor. |
+| `positronixlab/modularspace/layerspace.py` (& retired `modularspace.py`) | Decoupled space-position optimization | Per-layer `Adam` optimizing `positions: [num_cus, modular_space_size]` on detached activation scores (`loss.backward()`, `optimizer.step()`). | Intentionally decoupled from `DeeplearningTrain` (separate graph & optimizer per layer). |
+| `positronixlab/tasks/compositionality/weightmask_check.py:WeightmaskCheck.run` & `compositionality.py:CompositionalityCheck.evaluate_masked_runs` | Legacy prototype Train + Eval | Earlier prototype mask-training (`Adam`) and masked-evaluation loops superseded by `CsordasGumbelDiscoverer` and `ModularityBenchmark`. | Retired, kept for the record (METHODS_GUIDE). |

@@ -25,39 +25,11 @@ from positronixlab.dataprovider.dataprovider import (
 from positronixlab.dataprovider.dataprovider import (
     SubtaskSplit as SubtaskSplit,
 )
+from positronixlab.utils.layers import (  # re-exported for backward compatibility
+    MASKABLE_LAYER_TYPES as MASKABLE_LAYER_TYPES,
+)
+from positronixlab.utils.layers import get_maskable_layer_names
 from positronixlab.utils.utils import load_data, save_data
-
-# Layer types supported by both Atlas observation and weight/neuron masking
-MASKABLE_LAYER_TYPES: tuple[type[nn.Module], ...] = (nn.Linear, nn.Conv2d, nn.Conv1d, nn.Conv3d)
-
-
-def _get_maskable_types() -> tuple[type[nn.Module], ...]:
-    """Return tuple of maskable PyTorch layer classes (including HF Conv1D if available)."""
-    try:
-        from transformers.pytorch_utils import Conv1D  # type: ignore
-
-        return MASKABLE_LAYER_TYPES + (Conv1D,)
-    except Exception:
-        return MASKABLE_LAYER_TYPES
-
-
-def get_maskable_layer_names(
-    model: nn.Module,
-    include_types: tuple[type[nn.Module], ...] | None = None,
-    exclude_patterns: Iterable[str] = (),
-) -> list[str]:
-    """Return canonical dotted names of maskable layers in *model*."""
-    types = include_types if include_types is not None else _get_maskable_types()
-    patterns = tuple(exclude_patterns)
-    names: list[str] = []
-    for name, module in model.named_modules():
-        if not name:
-            continue
-        if isinstance(module, types):
-            if any(pat in name for pat in patterns):
-                continue
-            names.append(name)
-    return names
 
 
 @dataclass(frozen=True)

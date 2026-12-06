@@ -143,7 +143,7 @@ reloaded.load(saved_path)
 # A fresh instance has basepath=None, so a bare reloaded.load() would look in
 # ./checkpoint/classifier.pth. Set basepath first to load by name:
 # reloaded.basepath = "/tmp/checkpoints"; reloaded.load()
-# load() returns None (without raising) if the checkpoint file does not exist.
+# load() raises FileNotFoundError if the checkpoint file does not exist.
 ```
 
 ## 7. Runnable Example

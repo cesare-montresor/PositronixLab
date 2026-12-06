@@ -7,7 +7,9 @@ Supports all 4 Lepori et al. SynEval syntactic families (5 subtasks per family):
 - ``pro_ant_plural`` (``base``, ``pro``, ``ant``, ``ablate_pro``, ``ablate_ant``)
 
 Data loading priority:
-1. Pre-generated pickled sentence quartets (``<root>/<task_name>/{train,val,test}.pkl``)
+1. Pre-generated pickled sentence quartets (``<root>/<task_name>/{train,val,test}.pkl``).
+   **Security:** these are read with ``pickle.load``, which can execute arbitrary
+   code; only point ``root`` at files you created or trust.
 2. Real split generation from Marvin & Linzen ``RawData.zip`` / ``RawData/``
    (via ``raw_data_path``, ``<root>/RawData.zip``, or GitHub auto-download when
    ``download=True``), tokenized with HuggingFace ``AutoTokenizer``
@@ -91,6 +93,7 @@ class SynevalOddOneOutDataset(Dataset):
         pkl_path = Path(root) / task_name / f"{split}.pkl" if root is not None else None
 
         if pkl_path is not None and pkl_path.exists():
+            # pickle.load runs arbitrary code: only load trusted files (see module docstring).
             with open(pkl_path, "rb") as f:
                 problems: list[list[str]] = pickle.load(f)[:n_samples]
             if tokenizer is not None:

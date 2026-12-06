@@ -30,14 +30,14 @@ from positronixlab.utils import (
 ## 1. Tensor Validation & Conversion
 
 ### Validating Tensors
-`is_valid_tensor()` returns `True` for valid tensors or a diagnostic reason string (`"none"`, `"not_tensor"`, `"empty"`, `"nan"`, `"inf"`). **Always compare with `is True`**:
+`is_valid_tensor()` returns a `bool`; `tensor_invalid_reason()` returns the diagnostic reason (`"none"`, `"not_tensor"`, `"empty"`, `"nan"`, `"inf"`) or `None`:
 
 ```python
 import torch
 from positronixlab.utils.utils import is_valid_tensor, assert_tensor
 
 x = torch.randn(4, 8)
-if is_valid_tensor(x) is True:
+if is_valid_tensor(x):
     print("Valid tensor")
 
 # Raises ValueError with diagnostic reason if invalid:

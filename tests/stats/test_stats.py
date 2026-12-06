@@ -479,6 +479,18 @@ class TestProcessors:
         msgs2 = proc.process({"fc1": torch.tensor([5.0, 7.0])})
         assert torch.allclose(msgs2[-1]["value"], torch.tensor([4.0, 6.0]))
 
+    def test_overall_processor_clones_and_handles_mixed_shapes(self, fake_umap_env):
+        proc_mod, _ = fake_umap_env
+        proc = proc_mod.OverallProcessor(topic="stats_overall")
+        buf = torch.tensor([1.0, 3.0])
+        proc.process({"fc1": buf})
+        buf.fill_(100.0)  # recycled buffer must not leak into the stored value
+        msgs = proc.process({"fc2": torch.tensor([3.0, 5.0])})
+        assert torch.allclose(msgs[-1]["value"], torch.tensor([2.0, 4.0]))
+        # Different shapes: each key reduced to its own mean first
+        msgs = proc.process({"fc3": torch.tensor([[6.0, 6.0, 6.0]])})
+        assert torch.allclose(msgs[-1]["value"], torch.tensor((2.0 + 4.0 + 6.0) / 3))
+
     def test_overall_processor_empty_items_crashes(self, fake_umap_env):
         proc_mod, _ = fake_umap_env
         proc = proc_mod.OverallProcessor(topic="stats_overall")

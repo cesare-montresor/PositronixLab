@@ -1,6 +1,5 @@
 
 import copy
-import logging
 import threading
 import time
 from collections.abc import Callable, Iterable
@@ -11,8 +10,6 @@ import torch
 from positronixlab.stats.common import _as_tensor
 from positronixlab.stats.processor import PROCESSORS, Processor
 from positronixlab.stats.reducer import REDUCERS, Reducer
-
-logger = logging.getLogger(__name__)
 
 Extractor = Callable[[dict[str, Any]], Iterable[tuple[str, Any]]]
 

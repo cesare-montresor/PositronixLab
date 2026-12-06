@@ -52,7 +52,6 @@ Thread-safe Dash / Plotly / Cytoscape view layer for live monitoring of Positron
 | `locks.observed_layers` | `observed_layers` |
 | `locks.metrics` | `series` (`family -> layer_id -> label -> deque[float]`) |
 | `locks.positions` | `positions_plot`, `_position_indices`, `_position_last_index`, `position_progress`, `cluster_history` |
-| `locks.spaceloss` | *(Unused legacy field; spaceloss is stored in `series` under `locks.metrics`.)* |
 
 ---
 

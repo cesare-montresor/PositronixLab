@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import functools
 import getpass
+import logging
 import math
 import os
 import shutil
@@ -13,12 +14,24 @@ from typing import Any, TypeVar, cast
 import torch
 from torch import nn
 
+logger = logging.getLogger(__name__)
+
+
 F = TypeVar("F", bound=Callable[..., Any])
 
 
 default_compile_mode = "default" #"reduce-overhead" # 'default', 'reduce-overhead', 'max-autotune'
 
-torch.set_float32_matmul_precision('high')
+
+
+def set_fast_matmul(precision: str = "high") -> None:
+    """Opt in to faster float32 matmuls process-wide (TF32 on CUDA for ``"high"``).
+
+    Thin wrapper over ``torch.set_float32_matmul_precision``. Importing positronixlab no
+    longer changes this setting: applications call it once at startup when they want it.
+    """
+    torch.set_float32_matmul_precision(precision)
+
 
 def zclamp_(x: torch.Tensor, eps: float = 1e-8, force_zero: bool = False) -> torch.Tensor:
     """In-place: push near-zero non-zero values to ±eps, or zero if force_zero is True."""
@@ -42,13 +55,6 @@ def spow_(x: torch.Tensor, power: float, eps: float = 1e-8, force_zero: bool = F
 def spow(x: torch.Tensor, power: float, eps: float = 1e-8, force_zero: bool = False) -> torch.Tensor:
     """Out-of-place safe pow."""
     return spow_(x.clone(), power, eps, force_zero)
-
-# Monkey-patch — done once, clearly separated from logic
-_TensorCls: Any = torch.Tensor
-_TensorCls.zclamp_ = zclamp_
-_TensorCls.zclamp = zclamp
-_TensorCls.spow_ = spow_
-_TensorCls.spow = spow
 
 
 
@@ -84,13 +90,22 @@ def is_linear(module: nn.Module):
     return isinstance(module, nn.Linear)
 
 
+_FALSY = ("0", "false", "no", "off")
+
+
 def _compile_enabled() -> bool:
-    return os.environ.get("POSITRONIXLAB_COMPILE", "1").strip().lower() not in (
-        "0",
-        "false",
-        "no",
-        "off",
-    )
+    return os.environ.get("POSITRONIXLAB_COMPILE", "1").strip().lower() not in _FALSY
+
+
+def _compile_cpu_enabled() -> bool:
+    return os.environ.get("POSITRONIXLAB_COMPILE_CPU", "0").strip().lower() not in _FALSY
+
+
+def _first_tensor_is_cpu(args: tuple[Any, ...], kwargs: dict[str, Any]) -> bool:
+    for value in (*args, *kwargs.values()):
+        if isinstance(value, torch.Tensor):
+            return value.device.type == "cpu"
+    return False
 
 
 def torch_compile(func: F) -> F:
@@ -105,12 +120,23 @@ def torch_compile(func: F) -> F:
         @torch_compile
         def f(cls, x, y): ...
 
-    Set ``POSITRONIXLAB_COMPILE=0`` to disable compilation.
+    Set ``POSITRONIXLAB_COMPILE=0`` to disable compilation. Calls whose first tensor
+    argument is on the CPU run eagerly (compilation is lazy, so CPU-only use never
+    compiles); set ``POSITRONIXLAB_COMPILE_CPU=1`` to compile those too.
     """
     if not _compile_enabled():
         return func
     compiled = torch.compile(func, mode=default_compile_mode)
-    return cast(F, functools.wraps(func)(compiled))
+    if _compile_cpu_enabled():
+        return cast(F, functools.wraps(func)(compiled))
+
+    @functools.wraps(func)
+    def dispatch(*args: Any, **kwargs: Any) -> Any:
+        if _first_tensor_is_cpu(args, kwargs):
+            return func(*args, **kwargs)
+        return compiled(*args, **kwargs)
+
+    return cast(F, dispatch)
 
 
 def classmethod_compile(func: Callable[..., Any]) -> classmethod:
@@ -149,7 +175,7 @@ def _is_safe_cache_dir(path: str) -> bool:
 def clear_torch_compile_cache(triton: bool = True, verbose: bool = False) -> None:
     """Reset Dynamo/Inductor state and wipe on-disk compile caches."""
     if verbose:
-        print("[clear_torch_compile_cache] --------------------------- ")
+        logger.info("[clear_torch_compile_cache] --------------------------- ")
 
     import torch._dynamo as dynamo
     dynamo.reset()
@@ -164,7 +190,7 @@ def clear_torch_compile_cache(triton: bool = True, verbose: bool = False) -> Non
             clear_inductor_caches()
     except Exception as e:
         if verbose:
-            print(f"[skip] inductor codecache.clear_cache(): {e}")
+            logger.info(f"[skip] inductor codecache.clear_cache(): {e}")
 
     try:
         user = getpass.getuser()
@@ -185,11 +211,11 @@ def clear_torch_compile_cache(triton: bool = True, verbose: bool = False) -> Non
         if p and os.path.isdir(p) and _is_safe_cache_dir(p):
             shutil.rmtree(p, ignore_errors=True)
             if verbose:
-                print(f"removed {p}")
+                logger.info(f"removed {p}")
 
     if verbose:
-        print("torch.compile cache cleared.")
-        print("[clear_torch_compile_cache] --------------------------- ")
+        logger.info("torch.compile cache cleared.")
+        logger.info("[clear_torch_compile_cache] --------------------------- ")
 
 
 def effective_rank(positions: torch.Tensor) -> float:

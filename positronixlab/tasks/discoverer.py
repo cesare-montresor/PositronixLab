@@ -10,15 +10,15 @@ from typing import Any
 import torch
 import torch.nn as nn
 
-from positronixlab.baselines.base import get_maskable_layer_names
 from positronixlab.tasks.masks import SubnetworkMask
+from positronixlab.utils.layers import get_maskable_layer_names, unpack_batch
 
-
-def unpack_batch(batch: Any) -> tuple[torch.Tensor, torch.Tensor]:
-    """Unpack ``(x, y)`` or ``(x, y, idx)`` batches uniformly."""
-    if isinstance(batch, (tuple, list)):
-        return batch[0], batch[1]
-    raise TypeError(f"Expected (x, y) or (x, y, idx) batch, got {type(batch).__name__}")
+__all__ = [
+    "RandomMaskDiscoverer",
+    "SubnetworkDiscoverer",
+    "UntrainedModelBaseline",
+    "unpack_batch",
+]
 
 
 class SubnetworkDiscoverer(ABC):

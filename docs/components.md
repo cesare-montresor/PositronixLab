@@ -10,16 +10,14 @@ Zero-mutation observation and intervention for arbitrary PyTorch `nn.Module`s (`
 - `FXTap` / `FXTapWrapper`, `AsyncHookTap`, & `BlockingHookTap`: `torch.compile`-native external FX side-taps (zero graph breaks, clean `state_dict()`), O(1) non-blocking eager hooks, and synchronous forward/backward intervention hooks.
 - `ActivationBus` & `LayerPort`: async worker + dedicated CUDA side-stream + pinned D2H staging with pluggable backpressure (`UnboundedPolicy`, `BoundedPolicy`, `ExternalPacingPolicy`).
 
-### `modularobserver` *(Legacy Observer v1)*
-Non-invasive observation of arbitrary PyTorch models (`nn.Linear`, `nn.Conv*d`, `nn.RNN`/`LSTM`/`GRU`, attention/projection layers):
-- `ModelMapper`: static + `TorchFunctionMode` dynamic computation-graph tracing and Cytoscape export.
-- `ModularObserver` & `LayerObserver`: configurable forward/backward hook registration without modifying the base model's gradient graph.
-- `ActivationCache`: disk-backed activation recording (`reduce_activation_2d`, `infer_layer_info`) for offline atlas training.
+### `modularobserver`
+Frozen-model activation cache built on `modelprobe`:
+- `ActivationCache`: disk-backed activation/score recording (`reduce_activation_2d`, `infer_layer_info`, `infer_activation_types`) for offline atlas training.
 
 ### `spacemath` & `modularspace`
 Projects computation units (CUs — neurons, channels, or heads) into a decoupled embedding space where functional computational groups (CGs) emerge via contrastive learning:
-- `spacemath`: modular primitives for functional scoring (`[-1, 1]`), weighting, contrastive kernels (InfoNCE, SimCLR, margin), regularization/repulsion losses (global, cluster, SIGReg, VICReg), and `torch.compile`-accelerated kernels.
-- `modularspace`: `LayerSpace`, `LayerSpaceConfig`, `SpaceStep`, 8 presets (`PRESETS`), `SpaceEarlyStopper`, `ModularSpace`/`ModularOverSpace`, and `ClusterTracker` (`ClusterIdentityTracker`).
+- `spacemath`: modular primitives for functional scoring (`[-1, 1]`), weighting, contrastive kernels (InfoNCE, SimCLR, margin), regularization/repulsion losses (global, cluster, SIGReg, VICReg), and `torch.compile`-accelerated kernels; `LayerType`/`ActivationType` enums in `spacemath.types` (retired v1 `SpaceMath` kept at its full path).
+- `modularspace`: `LayerSpace`, `LayerSpaceConfig`, `SpaceStep`, 8 presets (`PRESETS`), `SpaceEarlyStopper`, `ModularOverSpace`, and `ClusterTracker` (`ClusterIdentityTracker`).
 
 ### `modularcluster`
 Adaptive clustering and identity tracking over CU embeddings:

@@ -59,7 +59,7 @@ def test_layerspace_invalid_sigreg_target_raises_eagerly():
 
 def test_space_step_matches_layerspace_compute_loss():
     torch.manual_seed(7)
-    cfg = LayerSpaceConfig.from_dict(get_preset("v1_centers"))
+    cfg = LayerSpaceConfig.from_dict(get_preset("distance_sigreg_centers"))
     spec = SpaceStepSpec.from_config(cfg)
     step = SpaceStep(spec)
     space = LayerSpace(
@@ -80,7 +80,6 @@ def test_layerspace_all_zero_losses_does_not_crash():
     cfg = LayerSpaceConfig(
         modular_space_loss_global=0.0,
         modular_space_loss_cluster=0.0,
-        modular_space_loss_centers=0.0,
         modular_space_loss_batch=0.0,
         modular_space_loss_sigreg=0.0,
     )

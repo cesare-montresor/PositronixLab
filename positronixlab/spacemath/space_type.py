@@ -13,16 +13,25 @@ class SpaceType:
     COSINE = "cosine"
     EUCLIDEAN = "euclidean"
     ALL = (COSINE, EUCLIDEAN)
+    ALIASES: dict[str, str] = {
+        "cosine": COSINE,
+        "cos": COSINE,
+        "euclidean": EUCLIDEAN,
+        "euclid": EUCLIDEAN,
+        "euc": EUCLIDEAN,
+        "l2": EUCLIDEAN,
+    }
 
     @classmethod
     def normalize_name(cls, space_type: str) -> str:
-        """Canonicalize a space-type string to 'cosine' or 'euclidean'."""
+        """Canonicalize a space-type string (case/whitespace-insensitive, see ``ALIASES``)."""
         key = str(space_type).strip().lower()
-        if key.startswith("cos"):
-            return cls.COSINE
-        if key.startswith("euc") or key in ("l2", "euclid"):
-            return cls.EUCLIDEAN
-        raise ValueError(f"Unknown space_type '{space_type}'. Expected one of {cls.ALL}.")
+        try:
+            return cls.ALIASES[key]
+        except KeyError:
+            raise ValueError(
+                f"Unknown space_type '{space_type}'. Expected one of {sorted(cls.ALIASES)}."
+            ) from None
 
     @classmethod
     def is_cosine(cls, space_type: str) -> bool:

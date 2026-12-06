@@ -226,6 +226,14 @@ def test_experiment_moo_parallel_and_warm_start(tmp_path):
     attached = exp_warm.warm_start_from(exp.db_path, "moo_exp")
     assert attached == 6
     assert len(exp_warm.client._experiment.trials) == 6
+    # Idempotent: a repeated warm start attaches nothing new.
+    assert exp_warm.warm_start_from(exp.db_path, "moo_exp") == 0
+    assert len(exp_warm.client._experiment.trials) == 6
+
+    # Reading the best trials must not create empty trial directories.
+    trials_dir = tmp_path / "moo_warm" / "trials"
+    exp_warm.get_best()
+    assert not any(trials_dir.iterdir())
 
 
 def test_experiment_oom_parallel_retry_and_abandon(tmp_path):
@@ -474,6 +482,16 @@ def test_experiment_validation_and_properties(tmp_path):
             objective="y",
             eval_fn=lambda c: {"y": 1.0},
             oom_final_status="invalid",
+            output_dir=str(tmp_path),
+        )
+
+    with pytest.raises(ValueError, match="reconcile_running"):
+        Experiment(
+            name="bad3",
+            template=tpl,
+            objective="y",
+            eval_fn=lambda c: {"y": 1.0},
+            reconcile_running="ignore",
             output_dir=str(tmp_path),
         )
 

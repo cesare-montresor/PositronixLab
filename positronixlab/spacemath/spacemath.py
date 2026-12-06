@@ -1,67 +1,20 @@
+"""Retired method, kept for the record (ATTEMPTS_LOG): v1 ``SpaceMath`` scoring/distance math.
+
+Superseded by the modular primitives (``scoring``, ``space_type``, ``weighting``, ...). Not
+exported from ``positronixlab.spacemath``; import it by its full module path. ``LayerType`` /
+``ActivationType`` now live in ``spacemath.types`` and are re-exported here for old imports.
+"""
+
 import logging
 
 import torch
 import torch.nn.functional as F
 from torch import Tensor, nn
 
-from positronixlab.spacemath.common import is_conv, is_linear, zclamp
+from positronixlab.spacemath.common import zclamp
+from positronixlab.spacemath.types import ActivationType, LayerType
 
 logger = logging.getLogger(__name__)
-
-class LayerType:
-    CONV = 'conv'
-    LINEAR = 'linear'
-
-
-    KNOWN_LAYERS = {
-        CONV: is_conv,
-        LINEAR: is_linear,
-    }
-
-
-    @classmethod
-    def get_layer_type(cls, module: nn.Module) -> str:
-        for layer_type, check_fn in cls.KNOWN_LAYERS.items():
-            if check_fn(module):
-                return layer_type
-        return 'unknown'
-    
-class ActivationType:
-    RELU = 'relu'
-    LEAKY_RELU = 'leakyrelu'
-    LOGISTIC = 'logistic'
-    SOFTMAX = 'softmax'
-
-
-    KNOWN_ACTIVATIONS = {
-        RELU: lambda m: isinstance(m, nn.ReLU),
-        LEAKY_RELU: lambda m: isinstance(m, nn.LeakyReLU),
-        LOGISTIC: lambda m: isinstance(m, nn.Sigmoid),
-        SOFTMAX: lambda m: isinstance(m, nn.Softmax),
-    }
-
-
-    @classmethod
-    def get_function(cls, activation_type: str) -> nn.ReLU | nn.LeakyReLU | nn.Sigmoid | nn.Softmax:
-        if activation_type == cls.RELU:
-            return nn.ReLU()
-        elif activation_type == cls.LEAKY_RELU:
-            return nn.LeakyReLU()
-        elif activation_type == cls.LOGISTIC:
-            return nn.Sigmoid()
-        elif activation_type == cls.SOFTMAX:
-            return nn.Softmax(dim=1)
-        else:
-            raise ValueError(f"Unknown activation type: {activation_type}")
-
-    @classmethod
-    def get_activation_type(cls, module: nn.Module) -> str:
-        for activation_type, check_fn in cls.KNOWN_ACTIVATIONS.items():
-            if check_fn(module):
-                return activation_type
-        return 'unknown'
-
-
 
 class SpaceMath:
     eps = 1e-8
@@ -151,11 +104,11 @@ class SpaceMath:
         
         good = True
         if (cnt_on==0).any():
-            print("WARNING: No active neurons")
+            logger.warning("No active neurons")
             good = False
 
         if (cnt_off==0).any():
-            print("WARNING: No inactive neurons")
+            logger.warning("No inactive neurons")
             good = False
             
         return good
@@ -271,4 +224,6 @@ class SpaceMath:
 
 
         return top_k_indices, top_k_scores #, top_k_features
-    
+
+
+__all__ = ["ActivationType", "LayerType", "SpaceMath"]

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import multiprocessing as mp
+import sys
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -267,6 +269,23 @@ class EpochSubsampleSampler(Sampler[int]):
 TReader = TypeVar("TReader", bound="DataReader")
 
 
+def default_worker_start_method() -> str:
+    """Pick the ``DataLoader`` worker start method.
+
+    ``fork`` only on Linux with CUDA still uninitialized in this process (fast
+    startup, inherits in-memory datasets); otherwise ``spawn``. ``fork`` is
+    unavailable on Windows and unsafe on macOS, and forking after CUDA init
+    breaks any CUDA use in the workers.
+    """
+    if (
+        sys.platform.startswith("linux")
+        and "fork" in mp.get_all_start_methods()
+        and not torch.cuda.is_initialized()
+    ):
+        return "fork"
+    return "spawn"
+
+
 class DataReader(DataLoader):
     """PyTorch ``DataLoader`` with CUDA-aware multiprocessing defaults and plugin registry."""
 
@@ -308,7 +327,7 @@ class DataReader(DataLoader):
         **kwargs: Any,
     ) -> None:
         if multiprocessing_context is None and num_workers > 0:
-            multiprocessing_context = "fork" if not torch.cuda.is_initialized() else "spawn"
+            multiprocessing_context = default_worker_start_method()
 
         super().__init__(
             dataset=dataset if not indexed_dataset else IndexedDataset(dataset),

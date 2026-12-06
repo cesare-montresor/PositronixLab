@@ -21,6 +21,7 @@ from positronixlab.utils.utils import (
     set_best,
     signature_settings,
     suppress_output,
+    tensor_invalid_reason,
     to_plain_python,
     truth_table_from_cm,
 )
@@ -49,6 +50,7 @@ __all__ = [
     "set_best",
     "signature_settings",
     "suppress_output",
+    "tensor_invalid_reason",
     "to_plain_python",
     "truth_table_from_cm",
 ]

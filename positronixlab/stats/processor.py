@@ -1,5 +1,4 @@
 
-import logging
 import math
 import threading
 from abc import ABC, abstractmethod
@@ -8,8 +7,6 @@ from typing import Any
 
 import numpy as np
 import torch
-
-logger = logging.getLogger(__name__)
 
 
 # ---------------------------------------------------------
@@ -215,15 +212,26 @@ class OverallProcessor(Processor):
         self.topic = topic
         self.key = key
         self._latest: dict[str, torch.Tensor] = {}
+        self._lock = threading.Lock()
 
     def process(self, items):
-        self._latest.update(items)
-        if not self._latest:
-            return []
+        with self._lock:
+            # Clone: incoming values may be views over recycled buffers (see stats/common.py).
+            self._latest.update({k: torch.as_tensor(v).detach().clone() for k, v in items.items()})
+            if not self._latest:
+                return []
+            latest = list(self._latest.values())
         msgs = [{"key": k, "value": v} for k, v in items.items()]
-        overall = torch.stack(list(self._latest.values())).mean(0)
-        msgs.append({"topic": self.topic, "key": self.key, "value": overall})
+        msgs.append({"topic": self.topic, "key": self.key, "value": self._overall(latest)})
         return msgs
+
+    @staticmethod
+    def _overall(values: list[torch.Tensor]) -> torch.Tensor:
+        """Mean across keys; keys of different shape/device are reduced to their own CPU mean."""
+        first = values[0]
+        if all(v.shape == first.shape and v.device == first.device for v in values):
+            return torch.stack(values).mean(0)
+        return torch.stack([v.detach().float().mean().cpu() for v in values]).mean(0)
 
 
 PROCESSORS: dict[str, Callable[..., Processor]] = {

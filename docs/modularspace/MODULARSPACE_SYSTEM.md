@@ -4,7 +4,7 @@
 
 ## Core Invariant: Decoupled Space Graph
 
-`LayerSpace` and `ModularSpace` **never** backpropagate into the observed neural network:
+`LayerSpace` (and the retired `ModularSpace`) **never** backpropagate into the observed neural network:
 1. Raw forward activations are converted to detached `[-1, 1]` unit scores (active `>= 0`, inactive `< 0`).
 2. Each layer owns its own `positions: Tensor[num_cus, modular_space_size]` (`requires_grad=True`), its own `torch.optim.Adam` optimizer, and an optional running `stats: Tensor[num_cus, 4]` buffer (`[count_on, count_off, sum_pos_scores, sum_neg_mag]`: on/off counts, sum of positive scores above the threshold, and sum of negative score magnitudes below the threshold; see `spacemath/weighting.py:stats_update_`).
 3. Contrastive + regularization losses optimize only `positions`.
@@ -13,13 +13,13 @@
 
 ```text
 positronixlab/modularspace/
-├── __init__.py            # Public exports (ModularSpace & ModularOverSpace lazy-loaded)
+├── __init__.py            # Public exports (ModularOverSpace lazy-loaded)
 ├── config.py              # LayerSpaceConfig (BaseConfig subclass, Ax-friendly flat fields)
-├── presets.py             # 8 named presets (v1_centers, distance_sigreg_*, softmax_ce*, vicreg_*, simclr_vicreg)
+├── presets.py             # named presets (distance_sigreg_*, softmax_ce*, vicreg_*, simclr_vicreg)
 ├── space_step.py          # SpaceStepSpec & stateless SpaceStep runner over spacemath primitives
 ├── early_stopping.py      # SpaceEarlyStopConfig, LayerStopDecision, SpaceEarlyStopper
 ├── layerspace.py          # Current per-layer CU embedding space (LayerSpace)
-├── modularspace.py        # Legacy V1 per-layer space (ModularSpace)
+├── modularspace.py        # Retired V1 per-layer space (ModularSpace), full path only
 ├── modularoverspace.py    # Per-layer wrapper around ClusterTracker (ModularOverSpace)
 └── custertracker.py       # Cluster identity tracker (ClusterTracker / ClusterIdentityTracker)
 
@@ -35,7 +35,7 @@ positronixlab/modularspace/
 A framework-independent `BaseConfig` dataclass containing flat, Ax-sweepable hyperparameters:
 - **Geometry & optimization:** `modular_space_size`, `modular_space_lr`, `modular_space_active_q`, `modular_space_distance` (`"cosine"` | `"euclidean"`), `modular_overspace_size`, `modular_modularize_decay`, `space_epochs`.
 - **Stage selectors:** `modular_space_scoring`, `modular_space_reducer`, `modular_space_apply_activation`, `modular_space_weighting`, `modular_space_contrast`.
-- **Conditional loss weights (`0.0` skips the term):** `modular_space_loss_global`, `modular_space_loss_on`, `modular_space_loss_off`, `modular_space_loss_cluster`, `modular_space_loss_centers`, `modular_space_loss_batch`, `modular_space_loss_sigreg`, `modular_space_loss_vicreg`.
+- **Conditional loss weights (`0.0` skips the term):** `modular_space_loss_global`, `modular_space_loss_on`, `modular_space_loss_off`, `modular_space_loss_cluster`, `modular_space_loss_batch`, `modular_space_loss_sigreg`, `modular_space_loss_vicreg`.
 - **Method-specific knobs & spatial radius:** `modular_space_tau`, `modular_space_freq_alpha`, `modular_space_sigreg_method` (`"weak"` | `"strong"`), `modular_space_sigreg_target` (`"centers"` | `"positions"`), `modular_space_sigreg_dim`, `modular_cnn_locality`, `modular_space_spatial_radius` (`3`).
 - **Per-layer space sizing (dim rule):** `modular_space_dim_rule` (`"fixed"` | `"sqrt"` | `"log2"`), `modular_space_dim_factor` (`1.0`), `modular_space_dim_min` (`4`), `modular_space_dim_max` (`32`).
 - **Sphere projection:** `modular_space_project_sphere` (`False`; when `True` in cosine geometry, re-normalizes `positions` onto the unit sphere after each Adam step).
@@ -48,7 +48,6 @@ A framework-independent `BaseConfig` dataclass containing flat, Ax-sweepable hyp
 
 ### 2. `PRESETS` (`presets.py`)
 Eight named configurations covering the main space formulations:
-- `v1_centers`: Cosine `distance_log` global contrast + `loss_centers` repulsion (reproduces `ModularSpace` v1).
 - `distance_sigreg_centers`: Global + cluster `distance_log` + weak SIGReg on active centers.
 - `distance_sigreg_positions`: Global + cluster `distance_log` + weak SIGReg directly on CU positions.
 - `softmax_ce`: Inverse-frequency weighted `softmax_ce` (global + cluster) + weak SIGReg on positions.
@@ -64,7 +63,6 @@ Eight named configurations covering the main space formulations:
 3. **Global contrast (`loss_global > 0`):** Runs registered contrast (`distance_log`, `distance_linear`, `softmax_ce`, `simclr`, `margin`) over all active unit slots (`mask_global_scope`).
 4. **Cluster contrast (`loss_cluster > 0` and `enable_cluster=True`):** When `clusters_labels` has `K >= 2` clusters, runs contrast within each cluster (`mask_cluster_membership`), splitting mixed clusters.
 5. **Auxiliary losses:**
-   - `loss_centers > 0`: Per-sample repulsion between `global_res.centers_on` and `global_res.centers_off` (controlled by `repulsion_mode`: `"linear"`, `"log"`, or `"exp"`).
    - `loss_batch > 0`: Inter-sample repulsion between active centers (`primary.centers_on`, also respecting `repulsion_mode`).
    - `loss_sigreg > 0`: Isotropic Gaussian regularization (`sigreg_weak` / `sigreg_strong`) on either `positions` or `primary.centers_on`.
    - `loss_vicreg > 0`: Deterministic VICReg variance + covariance regularization (`loss_vicreg` / `loss_vicreg_centers`, weighted by `vicreg_var_weight` and `vicreg_cov_weight`) on either `positions` or `primary.centers_on`.
@@ -85,11 +83,11 @@ Manages per-layer `positions`, `optimizers`, optional `stats`, `ema_freq` (alloc
 - `get_space(layer_id)` returns the 4-tuple `(layer_info, positions, optimizer, stats)` (raising `ValueError` if `layer_id` is unknown).
 - `score_activations(layer_id, activations)` and `compute_loss(positions, scores, *, stats=None, ema_freq=None, clusters_labels=None, unit_mask=None, enable_cluster=True)` expose the decoupled scoring and loss stages directly.
 - `process_activations(layer_id, activations, clusters_labels=None, unit_mask=None)` scores activations and calls `process_scores(...)`.
-- `process_scores(...)` updates `stats` and `ema_freq` in-place (if enabled), gates cluster contrast via `cluster_warmup_epochs` and `cluster_min_silhouette`, computes the composite loss, steps Adam (skipped if `not loss.requires_grad` or `early_stopper.is_frozen(layer_id)`), optionally projects `positions` onto the unit sphere (`project_sphere`), and returns `(losses_dict, positions.detach(), stats_copy)`.
+- `process_scores(...)` updates `stats` and `ema_freq` in-place (if enabled), gates cluster contrast via `cluster_warmup_epochs` and `cluster_min_silhouette`, computes the composite loss, steps Adam (skipped if `not loss.requires_grad` or `early_stopper.is_frozen(layer_id)`), optionally projects `positions` onto the unit sphere (`project_sphere`), and returns `(losses_dict, positions.detach(), stats_copy)`. The loss and all metrics reach the host in one batched copy after the optimizer step (no sync before `backward()`).
 - `on_epoch_end(epoch, silhouettes=None, losses=None)` advances `current_epoch`, records per-layer silhouettes for the cluster quality gate, steps non-frozen LR schedulers, runs `early_stopper.check_epoch(...)` per layer (restoring best healthy positions on collapse), and returns `dict[str, LayerStopDecision]`.
 
 ### 6. `ModularSpace` (`modularspace.py`)
-Legacy V1 implementation using `SpaceMath` and `@staticmethod_compile`. Kept as a lazy export in `__init__.py` for backwards compatibility with `PipelineConfigV1` workflows.
+Retired method, kept for the record (see `docs/methods/METHODS_GUIDE.md`): V1 implementation using the retired `SpaceMath` and `@staticmethod_compile`. Not exported; import `positronixlab.modularspace.modularspace.ModularSpace` and configure it with `positronixlab.pipeline.pipeline_config_v1.PipelineConfigV1`.
 
 ### 7. `ClusterTracker` & `ModularOverSpace` (`custertracker.py`, `modularoverspace.py`)
 Tracks cluster identities across independent re-clusterings of `N` fixed items and maintains temporally stable outer-space coordinates `O_t: [K_t, d_out]`:

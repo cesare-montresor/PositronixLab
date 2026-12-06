@@ -39,9 +39,16 @@ def reduce_conv_locality(
     magnitude = torch.norm(activations.reshape(B, C, -1), dim=2)
 
     padding = spatial_radius // 2
-    max_pooled = F.max_pool2d(activations, kernel_size=spatial_radius, stride=1, padding=padding)
-    denom = activations.abs().sum(dim=(2, 3), keepdim=True) + eps
-    locality = (max_pooled.abs() / denom).mean(dim=(2, 3))
+    spatial = tuple(range(2, activations.ndim))
+    magnitudes = activations.abs()  # pool |x| so strongly negative peaks count, as in denom
+    if activations.ndim == 4:
+        max_pooled = F.max_pool2d(magnitudes, kernel_size=spatial_radius, stride=1, padding=padding)
+    elif activations.ndim == 5:
+        max_pooled = F.max_pool3d(magnitudes, kernel_size=spatial_radius, stride=1, padding=padding)
+    else:
+        raise ValueError(f"reduce_conv_locality expects 2D-5D activations, got shape {tuple(activations.shape)}")
+    denom = magnitudes.sum(dim=spatial, keepdim=True) + eps
+    locality = (max_pooled / denom).mean(dim=spatial)
 
     magnitude = magnitude / (magnitude.max(dim=1, keepdim=True)[0] + eps)
     locality = locality / (locality.max(dim=1, keepdim=True)[0] + eps)

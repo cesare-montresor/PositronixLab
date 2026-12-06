@@ -31,7 +31,6 @@ class LayerSpaceConfig(BaseConfig):
     modular_space_loss_on: float = 1.0
     modular_space_loss_off: float = 1.0
     modular_space_loss_cluster: float = 1.0
-    modular_space_loss_centers: float = 0.0
     modular_space_loss_batch: float = 0.0
     modular_space_loss_sigreg: float = 1.0
 

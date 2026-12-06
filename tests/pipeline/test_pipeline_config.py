@@ -223,15 +223,13 @@ def test_load_non_dict_yaml_root_bug(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# PipelineOptions, PipelineConfig, PipelineConfigV1, PipelineConfigV2 tests
+# PipelineOptions, PipelineConfig tests
 # ---------------------------------------------------------------------------
 
 def test_pipeline_options_and_config_hierarchy():
     _ensure_parallelazy_stub()
     from positronixlab.pipeline import (
         PipelineConfig,
-        PipelineConfigV1,
-        PipelineConfigV2,
         PipelineOptions,
     )
 
@@ -258,31 +256,3 @@ def test_pipeline_options_and_config_hierarchy():
     assert isinstance(base, BaseConfig)
     assert base.seed == 123
     assert base.device == "cpu"
-
-    v1 = PipelineConfigV1.from_dict({"dataset_name": "mnist", "modular_space_size": "8"})
-    assert isinstance(v1, PipelineConfig)
-    assert v1.dataset_name == "mnist"
-    assert v1.modular_space_size == 8
-    assert v1.modular_space_loss_alignment == 1.0
-
-    v2 = PipelineConfigV2.from_dict(
-        {
-            "dataset_name": "cifar10",
-            "modular_space_scoring": "zscore",
-            "modular_space_apply_activation": "true",
-            "modular_space_loss_sigreg": "0.5",
-        }
-    )
-    assert isinstance(v2, PipelineConfig)
-    assert v2.dataset_name == "cifar10"
-    assert v2.modular_space_scoring == "zscore"
-    assert v2.modular_space_apply_activation is True
-    assert v2.modular_space_loss_sigreg == pytest.approx(0.5)
-
-
-def test_pipeline_config_v2_optional_str_coercion_bug():
-    _ensure_parallelazy_stub()
-    from positronixlab.pipeline import PipelineConfigV2
-
-    v2 = PipelineConfigV2.from_dict({"modular_space_reducer": 123})
-    assert v2.modular_space_reducer == "123" and isinstance(v2.modular_space_reducer, str)

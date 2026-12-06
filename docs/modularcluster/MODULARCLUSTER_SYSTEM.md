@@ -21,7 +21,7 @@ StreamingClusterTracker        (per-layer streaming state: EMA drift gating,
 ```
 
 ### 1. `ModularClusterKmeans` (`modularcluster_kmeans.py`)
-- Wraps `faiss.Kmeans` with `'euclidean'` and `'cosine'` (spherical, L2-normalized) metrics. Enables FAISS GPU mode only when `device.type == 'cuda'` and `hasattr(faiss, 'StandardGpuResources')` (falling back to CPU FAISS otherwise).
+- Wraps `faiss.Kmeans` with `'euclidean'` and `'cosine'` (spherical, L2-normalized) metrics. Enables FAISS GPU mode only when `device.type == 'cuda'` and `hasattr(faiss, 'StandardGpuResources')` (falling back to CPU FAISS otherwise). FAISS OpenMP threads are capped per fit by `faiss_threads` (default 4, `None` = FAISS default of all CPUs; restored afterwards via `faiss_omp_threads`): at 32 threads small fits were 62-975x slower, and results are bit-identical across thread counts. `tol` is accepted but unused (FAISS runs a fixed `max_iter`).
 - Selects `K` automatically by maximizing `sklearn.metrics.silhouette_score` (with optional `silhouette_sample_size` subsampling).
 - Optionally caches the `(n, n)` pairwise distance matrix (`precompute_distances=True`) when `silhouette_sample_size` is `None` or `>= n` so silhouette evaluation across candidate `K` values avoids recomputing distances.
 - Falls back cleanly to a single cluster (`best_k=1`, `best_score=-1.0`) when `k_min > k_max`.

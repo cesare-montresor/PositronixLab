@@ -1,3 +1,8 @@
+"""Retired method, kept for the record (ATTEMPTS_LOG): per-class Gumbel-Sigmoid weight-mask check (pre-``baselines.csordas`` prototype).
+
+Not exported or used by any live pipeline; import it by its full module path.
+"""
+
 import logging
 
 import torch

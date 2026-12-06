@@ -7,7 +7,6 @@ from positronixlab.spacemath import (
     REDUCERS_BY_ARCH,
     ActivationType,
     LayerType,
-    SpaceMath,
     SpaceType,
     activations_to_scores,
     contrast_distance_linear,
@@ -44,6 +43,7 @@ from positronixlab.spacemath import (
     weight_raw,
     weight_uniform,
 )
+from positronixlab.spacemath.spacemath import SpaceMath
 from positronixlab.spacemath.common import (
     classmethod_compile,
     infer_shape,
@@ -63,7 +63,7 @@ from positronixlab.spacemath.common import (
 # ---------------------------------------------------------------------------
 
 
-def test_zclamp_and_spow_basic_and_monkeypatch():
+def test_zclamp_and_spow_basic_no_monkeypatch():
     x = torch.tensor([-1.0, -1e-10, 0.0, 1e-10, 2.0])
 
     # Out-of-place zclamp with force_zero=False pushes near-zero non-zero values to +/-eps
@@ -75,9 +75,10 @@ def test_zclamp_and_spow_basic_and_monkeypatch():
     z_zero = zclamp(x, eps=1e-6, force_zero=True)
     assert torch.allclose(z_zero, torch.tensor([-1.0, 0.0, 0.0, 0.0, 2.0]))
 
-    # Monkey-patched Tensor methods match free functions
-    assert torch.equal(x.zclamp(eps=1e-6), z_eps)
-    assert torch.equal(x.spow(2.0, eps=1e-6), spow(x, 2.0, eps=1e-6))
+    # Importing positronixlab does not patch torch.Tensor
+    assert not hasattr(torch.Tensor, "zclamp")
+    assert not hasattr(torch.Tensor, "spow")
+    assert torch.allclose(spow(x, 2.0, eps=1e-6), z_eps.pow(2.0))
 
     # In-place variants mutate tensor
     y = x.clone()
@@ -145,6 +146,38 @@ def test_clear_cache_docstring_safety_and_compile_env_switch(monkeypatch):
     assert torch_compile(raw_fn) is raw_fn
 
 
+def test_torch_compile_runs_cpu_calls_eagerly(monkeypatch):
+    from positronixlab.spacemath.common import torch_compile
+
+    monkeypatch.setenv("POSITRONIXLAB_COMPILE", "1")
+    monkeypatch.delenv("POSITRONIXLAB_COMPILE_CPU", raising=False)
+    calls = []
+
+    def raw_fn(x: torch.Tensor) -> torch.Tensor:
+        calls.append(1)
+        return x + 1.0
+
+    wrapped = torch_compile(raw_fn)
+    assert wrapped is not raw_fn
+    assert torch.equal(wrapped(torch.zeros(3)), torch.ones(3))
+    assert torch.equal(wrapped(x=torch.zeros(2)), torch.ones(2))
+    assert len(calls) == 2  # eager: the Python body ran on every call
+
+
+def test_import_does_not_change_matmul_precision():
+    import subprocess
+    import sys
+
+    code = (
+        "import torch; before = torch.get_float32_matmul_precision();"
+        "import positronixlab.spacemath as sm;"
+        "assert torch.get_float32_matmul_precision() == before;"
+        "sm.set_fast_matmul('high');"
+        "assert torch.get_float32_matmul_precision() == 'high'"
+    )
+    subprocess.run([sys.executable, "-c", code], check=True)
+
+
 def test_bug_infer_shape_stray_self():
     x_in = (torch.randn(4, 8),)
     x_out = torch.randn(4, 16)
@@ -175,8 +208,9 @@ def test_space_type_normalize_name_and_errors():
     assert space_is_cosine("cosine") is True
     assert space_is_cosine("l2") is False
 
-    with pytest.raises(ValueError):
-        SpaceType.normalize_name("manhattan")
+    for bad in ("manhattan", "cosh", "cosmic", "eucalyptus", ""):
+        with pytest.raises(ValueError):
+            SpaceType.normalize_name(bad)
 
 
 def test_distance_pairwise_batched_3d():
@@ -449,11 +483,14 @@ def test_bug_contrast_distance_cosine_not_scale_invariant():
 
 
 # ---------------------------------------------------------------------------
-# spacemath.py (legacy v1)
+# types.py (layer / activation enums)
 # ---------------------------------------------------------------------------
 
 
-def test_legacy_layer_and_activation_types():
+def test_layer_and_activation_types():
+    from positronixlab.spacemath.spacemath import ActivationType as ShimActivationType
+
+    assert ShimActivationType is ActivationType
     assert LayerType.get_layer_type(nn.Linear(4, 4)) == LayerType.LINEAR
     assert LayerType.get_layer_type(nn.Conv2d(3, 4, 3)) == LayerType.CONV
     assert LayerType.get_layer_type(nn.ReLU()) == "unknown"
@@ -468,6 +505,9 @@ def test_legacy_layer_and_activation_types():
     assert isinstance(ActivationType.get_function(ActivationType.SOFTMAX), nn.Softmax)
     with pytest.raises(ValueError):
         ActivationType.get_function("gelu")
+
+
+# Retired v1 SpaceMath (kept for the record, imported by full path)
 
 
 def test_legacy_spacemath_distance_and_linear_scoring():
@@ -523,3 +563,56 @@ def test_bug_legacy_spacemath_euclidean_squeeze():
     y = torch.randn(5, 6)
     d = SpaceMath.distance(x, y, distance_type="euclidean", pairwise=True)
     assert d.shape == (1, 5)
+
+
+def test_quantile_higher_matches_torch_quantile_exactly():
+    from positronixlab.spacemath.scoring import _quantile_higher
+
+    torch.manual_seed(0)
+    for dtype in (torch.float32, torch.float64):
+        for n in (1, 2, 3, 10, 255, 256, 257, 1000):
+            for q in (0.0, 0.3, 0.5, 0.8, 0.9, 0.95, 0.99, 1.0):
+                v = torch.randn(5, n, dtype=dtype)
+                v[1] = v[1].relu()
+                v[2] = v[2].round()
+                ref = torch.quantile(v, q, interpolation="higher", dim=1, keepdim=True)
+                assert torch.equal(_quantile_higher(v, q), ref), (dtype, n, q)
+    v = torch.randn(3, 8)
+    v[1, 2] = float("nan")
+    out = _quantile_higher(v, 0.8)
+    assert torch.isnan(out[1]).all() and torch.isfinite(out[[0, 2]]).all()
+
+
+def test_loss_batch_repulsion_masked_matches_boolean_indexing():
+    from positronixlab.spacemath.losses import _apply_repulsion_mode
+
+    torch.manual_seed(1)
+    for shape in ((4, 3, 8), (16, 8)):
+        c = torch.randn(*shape, dtype=torch.float64)
+        for p_active in (0.0, 0.1, 0.5, 1.0):
+            m = (torch.rand(shape[:-1]) < p_active).double()
+            for space in ("cosine", "euclidean"):
+                for mode in ("linear", "log", "exp"):
+                    pts = c[m > 0]
+                    if pts.shape[0] <= 1:
+                        ref = torch.zeros((), dtype=c.dtype)
+                    else:
+                        ref = _apply_repulsion_mode(distance_pairwise(pts, pts, space_type=space), mode).mean()
+                    out = loss_batch_repulsion(c, m, space_type=space, repulsion_mode=mode)
+                    assert torch.allclose(out, ref, atol=1e-12)
+    single = torch.zeros(4, 3)
+    single[0, 0] = 1.0
+    c = torch.randn(4, 3, 8, requires_grad=True)
+    out = loss_batch_repulsion(c, single)
+    out.backward()
+    assert out.item() == 0.0 and c.grad is not None and torch.isfinite(c.grad).all()
+
+
+def test_reduce_conv_locality_pools_magnitude_and_supports_conv3d():
+    x = torch.zeros(1, 2, 5, 5)
+    x[0, 0, 2, 2] = 3.0
+    x[0, 1, 2, 2] = -3.0  # strongly inhibited peak counts like a firing one (sign-blind)
+    out = reduce_conv_locality(x, locality_weight=1.0, spatial_radius=3)
+    assert torch.allclose(out[0, 0], out[0, 1])
+    out3d = reduce_conv_locality(torch.randn(2, 4, 3, 5, 5), spatial_radius=3)
+    assert out3d.shape == (2, 4) and torch.isfinite(out3d).all()

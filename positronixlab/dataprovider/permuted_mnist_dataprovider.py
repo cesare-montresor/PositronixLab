@@ -96,7 +96,7 @@ class PermutedMnistDataProvider(
         self.num_features = 784
         self.num_classes = 10
         self.x_shape = (784,) if flatten else (1, 28, 28)
-        self.y_shape = (10,)
+        self.y_shape = ()  # integer class labels, as in MnistDataProvider
         self.criterion = nn.CrossEntropyLoss()
 
         self.dataset = PermutedMnistDataset(

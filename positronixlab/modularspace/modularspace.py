@@ -1,4 +1,9 @@
+"""Retired method, kept for the record (ATTEMPTS_LOG): v1 ``ModularSpace`` (inline on/off/centre/batch losses over ``SpaceMath``).
 
+Superseded by ``LayerSpace`` + ``SpaceStep``. Runs with ``pipeline.pipeline_config_v1.PipelineConfigV1``.
+
+Not exported or used by any live pipeline; import it by its full module path.
+"""
 
 from __future__ import annotations
 
@@ -8,7 +13,8 @@ import torch
 from torch import Tensor
 
 from positronixlab.spacemath.common import staticmethod_compile
-from positronixlab.spacemath.spacemath import ActivationType, SpaceMath
+from positronixlab.spacemath.spacemath import SpaceMath
+from positronixlab.spacemath.types import ActivationType
 
 if TYPE_CHECKING:
     from positronixlab.pipeline import PipelineConfig

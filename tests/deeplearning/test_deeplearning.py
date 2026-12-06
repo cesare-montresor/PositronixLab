@@ -549,3 +549,33 @@ class TestKnownBugs:
         tr_dl, _ = _make_classification_loaders(n_train=8, batch_size=8)
         base = DeeplearningBase(TrainConfig(), model, tr_dl)
         assert base.is_training is False
+
+    def test_device_falls_back_to_parameters_without_model_device(self):
+        model = nn.Linear(4, 3)
+        tr_dl, _ = _make_classification_loaders(n_train=8, batch_size=8)
+        base = DeeplearningBase(TrainConfig(), model, tr_dl)
+        assert base.device == torch.device("cpu")
+
+    def test_malformed_batch_raises_clear_error(self):
+        model = TinyClassifier()
+        tr_dl, _ = _make_classification_loaders(n_train=8, batch_size=8)
+        base = DeeplearningBase(TaskTrainConfig(), model, tr_dl)
+        base.add_metric("loss", criterion=model.loss)
+        with pytest.raises(ValueError, match="Expected a batch"):
+            base.process_batch(0, 1, 0, 1, [torch.zeros(2, 4)])
+
+    def test_early_stopping_unknown_metric_raises(self):
+        cfg = TaskTrainConfig()
+        tr_dl, va_dl = _make_classification_loaders(n_train=8, n_val=8, batch_size=8)
+        model = TinyClassifier()
+        trainer = DeeplearningTrain(cfg, model, SimpleNamespace(train=tr_dl, val=va_dl))
+        trainer.add_metric("loss", criterion=model.loss, backward=True)
+        trainer.add_early_stopping(metric="val_loss")
+        with pytest.raises(KeyError, match="val_loss"):
+            trainer.train(1)
+
+    def test_train_config_epochs_alias_syncs(self):
+        assert TrainConfig(epochs=25).train_epochs == 25
+        assert TrainConfig(train_epochs=7).epochs == 7
+        cfg = TrainConfig(epochs=3, train_epochs=5)
+        assert (cfg.epochs, cfg.train_epochs) == (3, 5)

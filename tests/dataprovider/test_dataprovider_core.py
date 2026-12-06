@@ -677,6 +677,37 @@ class TestUnifiedCompositionalProviders:
         bx, _ = next(iter(cr.train))
         assert bx.shape == (8, 4)
 
+    def test_class_removal_warns_when_test_aliases_val(self, caplog):
+        import logging
+
+        from positronixlab.dataprovider import (
+            BaseTensorDataset,
+            ClassRemovalDataProvider,
+        )
+
+        x = torch.randn(30, 4)
+        y = torch.arange(30) % 3
+        train = BaseTensorDataset(x, y)
+        val = BaseTensorDataset(x[:12], y[:12])
+        with caplog.at_level(logging.WARNING):
+            cr = ClassRemovalDataProvider(train, val, batch_size=4, num_workers=0)
+        assert "aliases its validation split" in caplog.text
+        assert cr.get_subtask("all").dataset_test is val
+
+        caplog.clear()
+        with caplog.at_level(logging.WARNING):
+            ClassRemovalDataProvider(train, val, val, batch_size=4, num_workers=0)
+        assert "aliases" not in caplog.text
+
+    def test_default_worker_start_method(self, monkeypatch):
+        from positronixlab.dataprovider import dataprovider as dp_mod
+
+        monkeypatch.setattr(dp_mod.torch.cuda, "is_initialized", lambda: True)
+        assert dp_mod.default_worker_start_method() == "spawn"
+        monkeypatch.setattr(dp_mod.torch.cuda, "is_initialized", lambda: False)
+        monkeypatch.setattr(dp_mod.sys, "platform", "win32")
+        assert dp_mod.default_worker_start_method() == "spawn"
+
     def test_addmul_and_tuple_arithmetic_subtasks_and_modes(self):
         from positronixlab.dataprovider import (
             AddMulDataProvider,

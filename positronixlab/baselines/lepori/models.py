@@ -359,6 +359,13 @@ class SynEvalBertModel(SOTAModel):
 # ---------------------------------------------------------------------------
 
 
+def _masked_fill_value(dtype: torch.dtype) -> float:
+    """Large negative logit fill: Lepori's ``-9e15`` in fp32, ``finfo.min`` in half precision."""
+    if dtype in (torch.float16, torch.bfloat16):
+        return float(torch.finfo(dtype).min)
+    return -9e15
+
+
 def _simclr_similarity_and_masks(
     embeddings: torch.Tensor,
     temperature: float,
@@ -377,9 +384,9 @@ def _simclr_similarity_and_masks(
     n = cos_sim.shape[0]
     self_mask = torch.eye(n, dtype=torch.bool, device=cos_sim.device)
     pos_mask = self_mask.roll(shifts=n // 2, dims=0)
-    fill_val = -1e9 if cos_sim.dtype in (torch.float16, torch.bfloat16) else -9e15
-    cos_sim = cos_sim.masked_fill(self_mask, fill_val)
-    return cos_sim / temperature, pos_mask
+    # Scale before masking so the fill value cannot overflow to -inf in half precision.
+    logits = (cos_sim / temperature).masked_fill(self_mask, _masked_fill_value(cos_sim.dtype))
+    return logits, pos_mask
 
 
 class SimCLRLoss(nn.Module):
@@ -419,7 +426,7 @@ def simclr_ranking_metrics(
     ``acc_mean_pos``).
     """
     logits, pos_mask = _simclr_similarity_and_masks(embeddings, temperature)
-    fill_val = -1e9 if logits.dtype in (torch.float16, torch.bfloat16) else -9e15
+    fill_val = _masked_fill_value(logits.dtype)
     comb_sim = torch.cat(
         [logits[pos_mask].unsqueeze(1), logits.masked_fill(pos_mask, fill_val)],
         dim=-1,

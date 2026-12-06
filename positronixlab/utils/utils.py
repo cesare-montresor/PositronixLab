@@ -123,19 +123,21 @@ def session_path(
         os.makedirs(path, exist_ok=True)
     return path
 
-def camel_to_kebab(text):
-    # Find transitions from lowercase/number to uppercase
-    s1 = re.sub('(.)([A-Z][a-z]+)', r'\1-\2', text)
-    # Find transitions from lowercase to uppercase/number
-    s2 = re.sub('([a-z0-9])([A-Z])', r'\1-\2', s1)
+def _camel_split(text: str, sep: str) -> str:
+    # Never insert a separator next to an existing ``_`` / ``-`` (no ``foo__bar``).
+    # Transitions into a capitalized word (``HTTPResponse`` -> ``HTTP|Response``)
+    s1 = re.sub(r'([^_\-])([A-Z][a-z]+)', rf'\1{sep}\2', text)
+    # Transitions from lowercase/digit to uppercase
+    s2 = re.sub(r'([a-z0-9])([A-Z])', rf'\1{sep}\2', s1)
     return s2.lower()
 
+
+def camel_to_kebab(text):
+    return _camel_split(text, '-')
+
+
 def camel_to_snake(text):
-    # Find transitions from lowercase/number to uppercase
-    s1 = re.sub('(.)([A-Z][a-z]+)', r'\1_\2', text)
-    # Find transitions from lowercase to uppercase/number
-    s2 = re.sub('([a-z0-9])([A-Z])', r'\1_\2', s1)
-    return s2.lower()
+    return _camel_split(text, '_')
 
 
 def get_thread_name():
@@ -151,12 +153,14 @@ def get_thread_name():
     return thread_name
 
 def assert_tensor(tensor:torch.Tensor, name="tensor"):
-    valid = is_valid_tensor(tensor)
-    if valid is not True:
+    reason = tensor_invalid_reason(tensor)
+    if reason is not None:
         import traceback
-        raise ValueError(f"Invalid tensor: {name}, reason: {valid}", tensor, traceback.format_stack())
+        raise ValueError(f"Invalid tensor: {name}, reason: {reason}", tensor, traceback.format_stack())
 
-def is_valid_tensor(tensor:torch.Tensor):
+
+def tensor_invalid_reason(tensor: Any) -> str | None:
+    """Why *tensor* is invalid (``none``/``not_tensor``/``empty``/``nan``/``inf``), or ``None``."""
     if tensor is None:
         return "none"
     if not isinstance(tensor, torch.Tensor):
@@ -167,7 +171,12 @@ def is_valid_tensor(tensor:torch.Tensor):
         return "nan"
     if torch.isinf(tensor).any().item():
         return "inf"
-    return True
+    return None
+
+
+def is_valid_tensor(tensor: Any) -> bool:
+    """``True`` for a non-empty, finite tensor; see :func:`tensor_invalid_reason` for why not."""
+    return tensor_invalid_reason(tensor) is None
 
 
 def seed_everything(seed: int):
@@ -194,34 +203,38 @@ def check_tensor(tensor, name="tensor", debug: bool | None = None):
     has_inf = bool(torch.isinf(tensor).any().item())
     if has_nan or has_inf:
         kind = "NaN" if has_nan else "Inf"
-        print(f"{kind} detected in {name}")
-        info_tensor(tensor, name, debug=is_debug)
+        logger.error("%s detected in %s", kind, name)
+        info_tensor(tensor, name, debug=is_debug, level=logging.ERROR)
         raise ValueError(f"{kind} detected in {name}")
 
 
-def info_tensor(tensor, name="tensor", threshold=1e-10, debug: bool | None = None):
+def info_tensor(
+    tensor,
+    name="tensor",
+    threshold=1e-10,
+    debug: bool | None = None,
+    level: int = logging.INFO,
+):
+    """Log tensor stats as one record at *level* (only when debug is on)."""
     is_debug = globals()["debug"] if debug is None else debug
     if not is_debug:
         return
-    print("-----")
-    print(f"Tensor: {name}")
-    print(f"Shape: {tensor.shape}")
+    lines = [f"Tensor: {name}", f"Shape: {tensor.shape}"]
     if tensor.numel() == 0:
-        print("Empty tensor (numel=0)")
-        print("=====")
-        return
-    print(f"Min: {tensor.min()}")
-    print(f"Max: {tensor.max()}")
-    mean_t = tensor if (tensor.is_floating_point() or tensor.is_complex()) else tensor.float()
-    print(f"Mean: {mean_t.mean()}")
-    if torch.isnan(tensor).any().item():
-        print("NaNs!")
-    if torch.isinf(tensor).any().item():
-        print("Infs!")
-    near_zero_count = (torch.abs(tensor.float() if tensor.dtype == torch.bool else tensor) < threshold).sum()
-    if near_zero_count > 0:
-        print(f"Zeros: {near_zero_count}")
-    print("=====")
+        lines.append("Empty tensor (numel=0)")
+    else:
+        lines.append(f"Min: {tensor.min()}")
+        lines.append(f"Max: {tensor.max()}")
+        mean_t = tensor if (tensor.is_floating_point() or tensor.is_complex()) else tensor.float()
+        lines.append(f"Mean: {mean_t.mean()}")
+        if torch.isnan(tensor).any().item():
+            lines.append("NaNs!")
+        if torch.isinf(tensor).any().item():
+            lines.append("Infs!")
+        near_zero_count = (torch.abs(tensor.float() if tensor.dtype == torch.bool else tensor) < threshold).sum()
+        if near_zero_count > 0:
+            lines.append(f"Zeros: {near_zero_count}")
+    logger.log(level, "\n".join(lines))
 
 def module_name(module):
     return module.__class__.__module__
@@ -380,29 +393,30 @@ def safe_tensor(val: Any) -> torch.Tensor:
     if isinstance(val, torch.Tensor):
         return torch.atleast_1d(val.detach().cpu())
     
-    # 1. Catch ANYTHING that can be represented as a single number 
-    # (Python ints/floats, 0-D numpy arrays, numpy scalars, custom metric objects)
-    try:
+    if isinstance(val, (str, bytes)):
+        raise TypeError(f"safe_tensor: cannot convert {type(val).__name__} to a tensor")
+
+    # 1. Single numbers: Python ints/floats, numpy scalars / 0-D arrays, or
+    #    custom metric objects implementing __float__.
+    if isinstance(val, (int, float, np.generic)) or (
+        isinstance(val, np.ndarray) and val.ndim == 0
+    ) or (hasattr(val, "__float__") and not hasattr(val, "__len__")):
         return torch.tensor([float(val)])
-    except (TypeError, ValueError):
-        pass
-        
-    # 2. If it cannot be cast to a single float, it's an array/iterable.
-    # Route it safely through numpy to guarantee PyTorch can parse its dimensions.
+
+    # 2. Arrays / nested sequences, routed through numpy so PyTorch parses the
+    #    dimensions. Ragged or non-numeric input raises a clear error.
     try:
         arr = np.asarray(val)
-        return torch.atleast_1d(torch.from_numpy(arr))
-    except (TypeError, ValueError):
-        # Absolute fallback
-        return torch.atleast_1d(torch.as_tensor(val))
+    except ValueError as exc:
+        raise TypeError(f"safe_tensor: cannot convert {type(val).__name__} to a tensor") from exc
+    if arr.dtype == object or arr.dtype.kind in "USV":
+        raise TypeError(f"safe_tensor: non-numeric input of dtype {arr.dtype}")
+    return torch.atleast_1d(torch.from_numpy(arr))
 
 
 
 def model_hash(model: torch.nn.Module, algo: str = "sha256") -> str:
-    try:
-        hasher = hashlib.new(algo, usedforsecurity=False)
-    except TypeError:
-        hasher = hashlib.new(algo)
+    hasher = hashlib.new(algo, usedforsecurity=False)
     state_dict = model.state_dict()
 
     for key in sorted(state_dict.keys()):

@@ -90,3 +90,32 @@ def test_make_fast_loader_handles_scalar_int_labels() -> None:
     bx, by = next(iter(fast))
     assert bx.shape == (8, 4)
     assert by.shape == (8,)
+
+
+def test_materialize_applies_lazy_normalization() -> None:
+    from torch.utils.data import Subset
+
+    from positronixlab.dataprovider.dataprovider import BaseTensorDataset
+
+    x = torch.arange(24, dtype=torch.float32).reshape(8, 3) * 3.0 + 5.0
+    y = torch.arange(8)
+    ds = BaseTensorDataset(x, y, normalize=True)
+    mean, std = ds.compute_normalization()
+    expected = torch.stack([ds[i][0] for i in range(len(ds))])
+
+    xy = materialize_dataset_tensors(ds)
+    assert xy is not None
+    assert torch.allclose(xy[0], expected)
+    assert torch.equal(xy[1], y)
+
+    sub = Subset(ds, [1, 4, 6])
+    xy_sub = materialize_dataset_tensors(sub)
+    assert xy_sub is not None
+    assert torch.allclose(xy_sub[0], expected[[1, 4, 6]])
+
+    cols_ds = BaseTensorDataset(x, y, normalize=True, norm_cols=slice(0, 2))
+    cols_ds.compute_normalization()
+    xy_cols = materialize_dataset_tensors(cols_ds)
+    assert xy_cols is not None
+    assert torch.allclose(xy_cols[0], torch.stack([cols_ds[i][0] for i in range(8)]))
+    assert torch.equal(xy_cols[0][:, 2], x[:, 2])

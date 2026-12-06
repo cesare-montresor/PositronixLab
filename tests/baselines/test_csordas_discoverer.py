@@ -86,3 +86,32 @@ def test_csordas_grad_norm_balancing_unbalanced_mlp():
     assert set(ema_map.keys()) == set(mask.masks.keys())
     assert all(v > 0.0 for v in ema_map.values())
     assert mask.l0() > 0
+
+
+def test_csordas_sparsity_increases_with_training():
+    """The logit sparsity penalty shrinks the kept-weight fraction as training goes on,
+    while the task loss keeps the weights a solved task needs."""
+    torch.manual_seed(0)
+    model = _make_mlp()
+    g = torch.Generator().manual_seed(7)
+    x = torch.randn(64, 16, generator=g)
+    y = x[:, :4].argmax(dim=1)  # learnable task, so the task gradient resists pruning
+    opt = torch.optim.Adam(model.parameters(), lr=1e-2)
+    for _ in range(200):
+        opt.zero_grad()
+        nn.functional.cross_entropy(model(x), y).backward()
+        opt.step()
+    loader = DataLoader(TensorDataset(x, y), batch_size=16, shuffle=False)
+
+    def density(max_steps: int) -> float:
+        disc = CsordasGumbelDiscoverer(
+            mask_loss_weight=1e-2, lr=0.1, init_logit=2.0, max_steps=max_steps, seed=0
+        )
+        mask = disc.discover(model, loader)
+        kept = sum(int(m.sum()) for m in mask.masks.values())
+        total = sum(m.numel() for m in mask.masks.values())
+        return kept / total
+
+    d_short, d_mid, d_long = density(2), density(40), density(160)
+    assert d_short == 1.0  # init_logit=2.0 cannot cross 0 in two Adam steps at lr=0.1
+    assert 0.0 < d_long < d_mid < d_short

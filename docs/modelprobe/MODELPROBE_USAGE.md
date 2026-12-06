@@ -120,7 +120,7 @@ with ModelProbe(model, mode="blocking", target_layers=["head"]) as probe:
 | Policy | Overflow Behavior | Recommended Use Case |
 | :--- | :--- | :--- |
 | `UnboundedPolicy()` | Never drops, never blocks | Short eval passes, unit tests |
-| `BoundedPolicy(max_queue=64, overflow="drop_oldest")` | Keeps newest frames, **zero stall** | Live training + `ModularSpace` / `ModularUI` streaming |
+| `BoundedPolicy(max_queue=64, overflow="drop_oldest")` | Keeps newest frames, **zero stall** | Live training + `LayerSpace` / `ModularUI` streaming |
 | `BoundedPolicy(max_queue=64, overflow="drop_newest")` | Preserves contiguous older window | Windowed temporal stats |
 | `BoundedPolicy(max_queue=64, overflow="block")` | Lossless backpressure | Large-dataset offline activation caching |
 | `ExternalPacingPolicy(high_watermark=64, low_watermark=16)` | Never stalls mid-forward; throttles on `probe.pace()` | Compiled training loops & `parallelazy` IPC pacing |
