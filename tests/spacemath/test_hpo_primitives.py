@@ -17,7 +17,6 @@ from positronixlab.spacemath import (
     loss_vicreg,
     loss_vicreg_centers,
     mask_global_scope,
-    score_abs_max_row,
     score_quantile,
     score_top_k,
     score_zscore_batch,
@@ -33,9 +32,10 @@ from positronixlab.spacemath.common import is_layer
 
 
 def test_new_scorers_bounds_and_registration():
-    assert {"zscore_row", "zscore_batch", "abs_max_row"}.issubset(SCORERS)
+    assert {"zscore_row", "zscore_batch", "firing_row", "firing_batch"}.issubset(SCORERS)
+    assert "abs_max_row" not in SCORERS
     x = torch.randn(8, 16)
-    for fn in (score_zscore_row, score_zscore_batch, score_abs_max_row):
+    for fn in (score_zscore_row, score_zscore_batch):
         s = fn(x)
         assert s.shape == x.shape
         assert torch.isfinite(s).all()

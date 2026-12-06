@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from collections.abc import Callable
 
 import torch
@@ -26,6 +27,19 @@ def score_normalize_by_threshold(values: Tensor, threshold: Tensor, eps: float =
     return (scores_on / scores_max) + (scores_off / scores_min)
 
 
+def _guard_threshold(values: Tensor, threshold: Tensor, eps: float, relu_zero_guard: bool) -> Tensor:
+    """Keep the on-threshold above zero where zero means "silent".
+
+    Always on rows with no negative value (post-ReLU activations: a unit that outputs 0 is
+    off, whatever the quantile says); everywhere with ``relu_zero_guard`` (pre-activations of
+    a ReLU layer, where <= 0 means the unit will output 0).
+    """
+    if relu_zero_guard:
+        return threshold.clamp_min(eps)
+    nonneg = values.amin(dim=1, keepdim=True) >= 0
+    return torch.where(nonneg, threshold.clamp_min(eps), threshold)
+
+
 def score_quantile(
     values: Tensor,
     active_q: float = 0.8,
@@ -35,9 +49,44 @@ def score_quantile(
 ) -> Tensor:
     """Per-sample quantile threshold normalization to [-1, 1]."""
     q = torch.quantile(values, active_q, interpolation="higher", dim=1, keepdim=True).detach()
-    if relu_zero_guard:
-        q = q.clamp_min(eps)
+    q = _guard_threshold(values, q, eps, relu_zero_guard)
     return score_normalize_by_threshold(values, q, eps=eps)
+
+
+TOP_K_MIN_RULES: tuple[str, ...] = ("one", "log2", "sqrt")
+
+
+def relative_k(
+    num_units: int,
+    factor: float,
+    k_min: str | float = "log2",
+    k_max: float = 0.5,
+) -> int:
+    """Number of on-units per sample, relative to the layer width ``U``.
+
+    ``K = K_min * (K_max / K_min) ** factor`` (geometric interpolation, ``factor`` in [0, 1]):
+    ``factor`` keeps the same meaning across widths. ``K_min``: ``"one"`` (1), ``"log2"``
+    (ceil(log2 U), about the fewest units of a distributed code), ``"sqrt"`` (ceil(sqrt U)) or a
+    fraction of ``U``; ``K_max``: fraction of ``U`` (default half the layer). Clamped to
+    [1, U - 1].
+    """
+    U = max(2, int(num_units))
+    if isinstance(k_min, str):
+        rule = k_min.strip().lower()
+        if rule == "one":
+            lo = 1.0
+        elif rule == "log2":
+            lo = float(math.ceil(math.log2(U)))
+        elif rule == "sqrt":
+            lo = float(math.ceil(math.sqrt(U)))
+        else:
+            lo = float(rule) * U  # numeric string, e.g. from a YAML
+    else:
+        lo = float(k_min) * U
+    hi = max(float(k_max) * U, 1.0)
+    lo = min(max(lo, 1.0), hi)
+    t = min(max(float(factor), 0.0), 1.0)
+    return max(1, min(U - 1, int(round(lo * (hi / lo) ** t))))
 
 
 def score_top_k(
@@ -45,19 +94,114 @@ def score_top_k(
     active_q: float = 0.8,
     eps: float = 1e-8,
     relu_zero_guard: bool = False,
+    top_k_factor: float | None = None,
+    top_k_min: str | float = "log2",
+    top_k_max: float = 0.5,
     **kwargs,
 ) -> Tensor:
     """
-    Fast per-sample top-k threshold normalization to [-1, 1].
-    Selects roughly the top `(1 - active_q)` fraction of units as active.
+    Fast per-sample top-k threshold normalization to [-1, 1] (``torch.topk``; cheaper than the
+    quantile's sort). ``K``: from ``top_k_factor`` relative to the width (``relative_k``), or,
+    when it is None, the top ``(1 - active_q)`` fraction of units.
     """
     num_units = values.shape[1]
-    k = max(1, min(num_units - 1, round((1.0 - active_q) * num_units)))
+    if top_k_factor is not None:
+        k = relative_k(num_units, top_k_factor, top_k_min, top_k_max)
+    else:
+        k = max(1, min(num_units - 1, round((1.0 - active_q) * num_units)))
     topk_vals = torch.topk(values, k=k, dim=1, largest=True, sorted=True).values
     threshold = topk_vals[:, -1:].detach()
-    if relu_zero_guard:
+    threshold = _guard_threshold(values, threshold, eps, relu_zero_guard)
+    return score_normalize_by_threshold(values, threshold, eps=eps)
+
+
+def score_batch_top_k(
+    values: Tensor,
+    active_q: float = 0.8,
+    eps: float = 1e-8,
+    relu_zero_guard: bool = False,
+    top_k_factor: float | None = None,
+    top_k_min: str | float = "log2",
+    top_k_max: float = 0.5,
+    **kwargs,
+) -> Tensor:
+    """
+    BatchTopK (Bussmann et al. 2024): one threshold for the batch, the (K x B)-th largest value,
+    so samples average K on-units but each gets its own count (a sample with a strong response
+    can have more on-units than a weak one). ``K`` as in ``score_top_k``.
+    """
+    B, num_units = values.shape
+    if top_k_factor is not None:
+        k = relative_k(num_units, top_k_factor, top_k_min, top_k_max)
+    else:
+        k = max(1, min(num_units - 1, round((1.0 - active_q) * num_units)))
+    flat = values.reshape(-1)
+    kth = torch.topk(flat, k=max(1, min(flat.numel(), k * B)), largest=True, sorted=False).values.min()
+    threshold = kth.detach().reshape(1, 1).expand(B, 1)
+    threshold = _guard_threshold(values, threshold, eps, relu_zero_guard)
+    return score_normalize_by_threshold(values, threshold, eps=eps)
+
+
+def score_unit_top_k(
+    values: Tensor,
+    active_q: float = 0.8,
+    eps: float = 1e-8,
+    relu_zero_guard: bool = False,
+    top_k_factor: float | None = None,
+    top_k_min: str | float = "log2",
+    top_k_max: float = 0.5,
+    **kwargs,
+) -> Tensor:
+    """
+    Feature Choice (Ayonrinde 2024): each unit picks its top ``M = round(K x B / U)`` samples of
+    the batch (one threshold per unit), so every unit fires at the same rate ``K / U`` and the
+    batch still holds ``K x B`` on-entries, as in ``top_k``. Frequent units can no longer look
+    co-active with everything; a unit that never fires stays off (zero guard). ``K`` as in
+    ``score_top_k``.
+    """
+    B, num_units = values.shape
+    if top_k_factor is not None:
+        k = relative_k(num_units, top_k_factor, top_k_min, top_k_max)
+    else:
+        k = max(1, min(num_units - 1, round((1.0 - active_q) * num_units)))
+    m = max(1, min(B, round(k * B / num_units)))
+    threshold = torch.topk(values, k=m, dim=0, largest=True, sorted=True).values[-1:].detach()  # (1, U)
+    if relu_zero_guard or bool(values.amin() >= 0):
         threshold = threshold.clamp_min(eps)
     return score_normalize_by_threshold(values, threshold, eps=eps)
+
+
+def participation_k(values: Tensor, eps: float = 1e-8) -> Tensor:
+    """Per-sample number of on-units, the participation ratio of the positive part:
+    ``K_i = (sum a+)^2 / sum (a+)^2`` (= m when m units share the response equally, about 1
+    when one unit dominates). Parameter-free, as AdaptiveK (Yao et al. 2025) sets K from each
+    input's own complexity. Returns a (B,) long tensor in [1, U - 1]."""
+    pos = values.clamp_min(0.0)
+    pr = pos.sum(dim=1).square() / (pos.square().sum(dim=1) + eps)
+    return pr.round().long().clamp(1, max(1, values.shape[1] - 1))
+
+
+def score_participation_k(
+    values: Tensor,
+    eps: float = 1e-8,
+    relu_zero_guard: bool = False,
+    **kwargs,
+) -> Tensor:
+    """Per-sample top-K with ``K_i = participation_k`` (no K to tune): the sample's effective
+    number of responding units is on."""
+    k = participation_k(values, eps).unsqueeze(1)  # (B, 1)
+    sorted_vals = torch.sort(values, dim=1, descending=True).values
+    threshold = sorted_vals.gather(1, k - 1).detach()
+    threshold = _guard_threshold(values, threshold, eps, relu_zero_guard)
+    return score_normalize_by_threshold(values, threshold, eps=eps)
+
+
+def _silent_off(values: Tensor, scores: Tensor, eps: float) -> Tensor:
+    """On non-negative (post-ReLU) input a silent unit is off, even when its z-score is 0
+    (e.g. a unit silent on the whole batch): the on/off split counts a score of 0 as on."""
+    if values.amin() < 0:
+        return scores
+    return torch.where(values <= eps, scores.clamp_max(-eps), scores)
 
 
 def score_zscore_row(
@@ -70,7 +214,7 @@ def score_zscore_row(
     mean = values.mean(dim=1, keepdim=True)
     std = values.std(dim=1, keepdim=True, correction=0)
     z = (values - mean) / (std + eps)
-    return torch.tanh(z / max(float(scale), eps))
+    return _silent_off(values, torch.tanh(z / max(float(scale), eps)), eps)
 
 
 def score_zscore_batch(
@@ -83,57 +227,47 @@ def score_zscore_batch(
     mean = values.mean(dim=0, keepdim=True)
     std = values.std(dim=0, keepdim=True, correction=0)
     z = (values - mean) / (std + eps)
-    return torch.tanh(z / max(float(scale), eps))
+    return _silent_off(values, torch.tanh(z / max(float(scale), eps)), eps)
 
 
-def score_abs_max_row(
-    values: Tensor,
-    active_q: float = 0.8,
-    eps: float = 1e-8,
-    relu_zero_guard: bool = False,
-    **kwargs,
-) -> Tensor:
-    """Unsigned magnitude quantile scoring for pre-activation / signed linear layers."""
-    return score_quantile(
-        values.abs(),
-        active_q=active_q,
-        eps=eps,
-        relu_zero_guard=relu_zero_guard,
-    )
+def _sign_preserving(values: Tensor, pos_scale: Tensor, neg_scale: Tensor, eps: float) -> Tensor:
+    pos = values.clamp_min(0.0)
+    if values.amin() >= 0:
+        # ReLU output: no negative side; a silent unit is off, all silent units alike.
+        return torch.where(pos > eps, pos / (pos_scale + eps), torch.full_like(pos, -1.0))
+    neg = (-values).clamp_min(0.0)
+    return pos / (pos_scale + eps) - neg / (neg_scale + eps)
 
 
-def score_sign_preserving_row(
-    values: Tensor,
-    eps: float = 1e-8,
-    **kwargs,
-) -> Tensor:
+def score_sign_preserving_row(values: Tensor, eps: float = 1e-8, **kwargs) -> Tensor:
     """
-    Per-sample sign-preserving normalization around 0.0:
+    Sign-preserving normalization around 0.0, scaled per sample (LayerNorm-like):
       positive values / max_row(pos)  in [0, 1]
       negative values / max_row(-neg) in [-1, 0)
+
+    On pre-activations the off side is how strongly a unit is driven below its threshold.
+    On ReLU outputs (no negative value) firing units are scaled the same way and every silent
+    unit scores -1 (registered as ``firing_row``).
     """
-    pos = values.clamp_min(0.0)
-    neg = (-values).clamp_min(0.0)
-    pos_scale = pos.amax(dim=1, keepdim=True) + eps
-    neg_scale = neg.amax(dim=1, keepdim=True) + eps
-    return (pos / pos_scale) - (neg / neg_scale)
+    pos = values.clamp_min(0.0).amax(dim=1, keepdim=True)
+    neg = (-values).clamp_min(0.0).amax(dim=1, keepdim=True)
+    return _sign_preserving(values, pos, neg, eps)
 
 
-def score_sign_preserving_batch(
-    values: Tensor,
-    eps: float = 1e-8,
-    **kwargs,
-) -> Tensor:
-    """
-    Batch-level sign-preserving normalization around 0.0:
-      positive values / max_batch(pos)  in [0, 1]
-      negative values / max_batch(-neg) in [-1, 0)
-    """
-    pos = values.clamp_min(0.0)
-    neg = (-values).clamp_min(0.0)
-    pos_scale = pos.amax() + eps
-    neg_scale = neg.amax() + eps
-    return (pos / pos_scale) - (neg / neg_scale)
+def score_sign_preserving_unit(values: Tensor, eps: float = 1e-8, **kwargs) -> Tensor:
+    """As ``sign_preserving_row``, scaled per unit across the batch (BatchNorm-like): each unit
+    is measured against its own range, so units of large scale do not dominate."""
+    pos = values.clamp_min(0.0).amax(dim=0, keepdim=True)
+    neg = (-values).clamp_min(0.0).amax(dim=0, keepdim=True)
+    return _sign_preserving(values, pos, neg, eps)
+
+
+def score_sign_preserving_batch(values: Tensor, eps: float = 1e-8, **kwargs) -> Tensor:
+    """As ``sign_preserving_row``, one scale for the whole batch: samples with stronger
+    responses weigh more."""
+    pos = values.clamp_min(0.0).amax()
+    neg = (-values).clamp_min(0.0).amax()
+    return _sign_preserving(values, pos, neg, eps)
 
 
 def score_softmax(values: Tensor, **kwargs) -> Tensor:
@@ -147,10 +281,17 @@ SCORERS: dict[str, Callable[..., Tensor]] = {
     "top_k": score_top_k,
     "sign_preserving_row": score_sign_preserving_row,
     "sign_preserving_batch": score_sign_preserving_batch,
+    "sign_preserving_unit": score_sign_preserving_unit,
+    "batch_top_k": score_batch_top_k,
+    "unit_top_k": score_unit_top_k,
+    "participation_k": score_participation_k,
+    # ReLU-output names of the same scorers (they score silent units -1 on non-negative input)
+    "firing_row": score_sign_preserving_row,
+    "firing_unit": score_sign_preserving_unit,
+    "firing_batch": score_sign_preserving_batch,
     "softmax": score_softmax,
     "zscore_row": score_zscore_row,
     "zscore_batch": score_zscore_batch,
-    "abs_max_row": score_abs_max_row,
 }
 
 
@@ -176,6 +317,9 @@ def activations_to_scores(
     numerosity_gamma: float = 0.25,
     score_scale: float = 2.0,
     relu_zero_guard: bool = False,
+    top_k_factor: float | None = None,
+    top_k_min: str | float = "log2",
+    top_k_max: float = 0.5,
     eps: float = 1e-8,
 ) -> Tensor:
     """Convert raw layer activations into standardized [-1, 1] unit scores (bs, U)."""
@@ -203,5 +347,8 @@ def activations_to_scores(
         active_q=active_q,
         scale=score_scale,
         relu_zero_guard=relu_zero_guard,
+        top_k_factor=top_k_factor,
+        top_k_min=top_k_min,
+        top_k_max=top_k_max,
         eps=eps,
     )

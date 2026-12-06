@@ -71,10 +71,17 @@ class LayerSpace:
         loss_batch: float | None = None,
         loss_sigreg: float | None = None,
         loss_vicreg: float | None = None,
+        loss_uniformity: float | None = None,
         # SIGReg options
         sigreg_method: str | None = None,
         sigreg_target: str | None = None,
         sigreg_dim: int | None = None,
+        sigreg_min_cluster_size: int | None = None,
+        # Sphere kernel uniformity options
+        uniformity_kernel: str | None = None,
+        uniformity_t: float | None = None,
+        uniformity_degree: int | None = None,
+        uniformity_target: str | None = None,
         # VICReg options
         vicreg_var_weight: float | None = None,
         vicreg_cov_weight: float | None = None,
@@ -124,6 +131,10 @@ class LayerSpace:
         self.spatial_radius = int(_pick(spatial_radius, "modular_space_spatial_radius", 3))
         self.score_scale = float(_pick(score_scale, "modular_space_score_scale", 2.0))
         self.relu_zero_guard = bool(_pick(relu_zero_guard, "modular_space_relu_zero_guard", False))
+        tkf = getattr(config, "modular_space_top_k_factor", None)
+        self.top_k_factor = None if tkf is None else float(tkf)
+        self.top_k_min = str(getattr(config, "modular_space_top_k_min", "log2"))
+        self.top_k_max = float(getattr(config, "modular_space_top_k_max", 0.5))
 
         # Weighting stage
         self.weight_method = str(_pick(weight_method, "modular_space_weighting", "raw")).strip().lower()
@@ -145,13 +156,30 @@ class LayerSpace:
         self.loss_batch = float(_pick(loss_batch, "modular_space_loss_batch", 0.0))
         self.loss_sigreg = float(_pick(loss_sigreg, "modular_space_loss_sigreg", 1.0))
         self.loss_vicreg = float(_pick(loss_vicreg, "modular_space_loss_vicreg", 0.0))
+        self.loss_uniformity = float(_pick(loss_uniformity, "modular_space_loss_uniformity", 0.0))
 
         # SIGReg stage
         self.sigreg_method = str(_pick(sigreg_method, "modular_space_sigreg_method", "weak"))
         self.sigreg_target = str(_pick(sigreg_target, "modular_space_sigreg_target", "centers")).strip().lower()
         self.sigreg_dim = int(_pick(sigreg_dim, "modular_space_sigreg_dim", 64))
-        if self.sigreg_target not in ("centers", "positions"):
-            raise ValueError(f"Unknown sigreg_target '{self.sigreg_target}'. Expected 'centers' or 'positions'.")
+        self.sigreg_min_cluster_size = int(
+            _pick(sigreg_min_cluster_size, "modular_space_sigreg_min_cluster_size", 8)
+        )
+        if self.sigreg_target not in ("centers", "positions", "clusters"):
+            raise ValueError(
+                f"Unknown sigreg_target '{self.sigreg_target}'. Expected 'centers', 'positions' or 'clusters'."
+            )
+
+        # Sphere kernel uniformity stage
+        self.uniformity_kernel = str(_pick(uniformity_kernel, "modular_space_uniformity_kernel", "gaussian")).strip().lower()
+        ut = uniformity_t if uniformity_t is not None else getattr(config, "modular_space_uniformity_t", None)
+        self.uniformity_t = None if ut is None else float(ut)
+        self.uniformity_degree = int(_pick(uniformity_degree, "modular_space_uniformity_degree", 2))
+        self.uniformity_target = str(_pick(uniformity_target, "modular_space_uniformity_target", "positions")).strip().lower()
+        if self.uniformity_target not in ("centers", "positions"):
+            raise ValueError(
+                f"Unknown uniformity_target '{self.uniformity_target}'. Expected 'centers' or 'positions'."
+            )
 
         # VICReg stage
         self.vicreg_var_weight = float(_pick(vicreg_var_weight, "modular_space_vicreg_var_weight", 1.0))
@@ -188,6 +216,9 @@ class LayerSpace:
             spatial_radius=self.spatial_radius,
             score_scale=self.score_scale,
             relu_zero_guard=self.relu_zero_guard,
+            top_k_factor=self.top_k_factor,
+            top_k_min=self.top_k_min,
+            top_k_max=self.top_k_max,
             weight_method=self.weight_method,
             freq_alpha=self.freq_alpha,
             freq_ema_decay=self.freq_ema_decay,
@@ -203,9 +234,15 @@ class LayerSpace:
             loss_batch=self.loss_batch,
             loss_sigreg=self.loss_sigreg,
             loss_vicreg=self.loss_vicreg,
+            loss_uniformity=self.loss_uniformity,
             sigreg_method=self.sigreg_method,
             sigreg_target=self.sigreg_target,
             sigreg_dim=self.sigreg_dim,
+            sigreg_min_cluster_size=self.sigreg_min_cluster_size,
+            uniformity_kernel=self.uniformity_kernel,
+            uniformity_t=self.uniformity_t,
+            uniformity_degree=self.uniformity_degree,
+            uniformity_target=self.uniformity_target,
             vicreg_var_weight=self.vicreg_var_weight,
             vicreg_cov_weight=self.vicreg_cov_weight,
             vicreg_target=self.vicreg_target,

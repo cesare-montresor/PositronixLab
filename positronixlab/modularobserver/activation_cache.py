@@ -22,10 +22,11 @@ from positronixlab.modelprobe import (
     per_node_transform,
 )
 from positronixlab.spacemath.scoring import activations_to_scores
+from positronixlab.spacemath.spacemath import ActivationType
 
 logger = logging.getLogger(__name__)
 
-CACHE_FORMAT_VERSION = 3
+CACHE_FORMAT_VERSION = 4  # 4: observed_layers carry inferred activation_type
 
 
 def reduce_activation_2d(act: torch.Tensor, module: nn.Module | None = None) -> torch.Tensor:
@@ -41,8 +42,71 @@ def reduce_activation_2d(act: torch.Tensor, module: nn.Module | None = None) -> 
     return act.reshape(act.shape[0], -1)
 
 
-def infer_layer_info(name: str, module: nn.Module) -> dict[str, Any]:
-    """Build an ``observed_layers`` metadata entry compatible with :class:`LayerSpace`."""
+# Ops that sit between a layer and its activation without changing which units are silent:
+# they keep the sign of every element (dropout scales, pooling/reshaping only select or move).
+_SIGN_PRESERVING_MODULES = (nn.Dropout, nn.Dropout1d, nn.Dropout2d, nn.Dropout3d, nn.Identity,
+                            nn.Flatten, nn.MaxPool1d, nn.MaxPool2d, nn.MaxPool3d)
+_SIGN_PRESERVING_CALLS = {"dropout", "max_pool1d", "max_pool2d", "max_pool3d", "flatten",
+                          "view", "reshape", "contiguous"}
+_ACTIVATION_CALLS = {"relu": "relu", "relu_": "relu", "leaky_relu": "leakyrelu", "leaky_relu_": "leakyrelu"}
+
+
+def infer_activation_types(model: nn.Module, layer_names: Iterable[str]) -> dict[str, str | None]:
+    """The activation applied to each layer's output: ``"relu"``, ``"leakyrelu"`` or None.
+
+    Traced with ``torch.fx``: from each layer, follows its single consumer through
+    sign-preserving ops (dropout, max pooling, reshapes) to the first other op, and reports it
+    when it is a ReLU or leaky ReLU (module, ``F.``/``torch.`` function or tensor method).
+    Anything else in between (e.g. BatchNorm, a residual add), several consumers, or a model
+    that cannot be traced gives None: the activation then does not act on this output alone.
+    """
+    names = list(layer_names)
+    result: dict[str, str | None] = dict.fromkeys(names)
+    try:
+        import torch.fx
+
+        graph = torch.fx.symbolic_trace(model).graph
+    except Exception as exc:  # noqa: BLE001 - untraceable models fall back to "unknown"
+        logger.warning("Activation inference: model is not fx-traceable (%s); scoring raw outputs", exc)
+        return result
+    modules = dict(model.named_modules())
+
+    def _op_name(node: Any) -> str | None:
+        if node.op == "call_module":
+            mod = modules.get(str(node.target))
+            if isinstance(mod, nn.ReLU):
+                return "relu"
+            if isinstance(mod, nn.LeakyReLU):
+                return "leaky_relu"
+            if isinstance(mod, _SIGN_PRESERVING_MODULES):
+                return "dropout"
+            return None
+        if node.op in ("call_function", "call_method"):
+            return getattr(node.target, "__name__", str(node.target))
+        return None
+
+    wanted = set(names)
+    for node in graph.nodes:
+        if node.op != "call_module" or str(node.target) not in wanted:
+            continue
+        cur = node
+        while len(cur.users) == 1:
+            nxt = next(iter(cur.users))
+            op = _op_name(nxt)
+            if op in _ACTIVATION_CALLS:
+                result[str(node.target)] = _ACTIVATION_CALLS[op]
+                break
+            if op not in _SIGN_PRESERVING_CALLS:
+                break
+            cur = nxt
+    return result
+
+
+def infer_layer_info(name: str, module: nn.Module, activation_type: str | None = None) -> dict[str, Any]:
+    """Build an ``observed_layers`` metadata entry compatible with :class:`LayerSpace`.
+
+    ``activation_type`` (see :func:`infer_activation_types`) lets the scorers work on the
+    activation's output when ``apply_activation`` is set."""
     if isinstance(module, nn.Linear):
         out_units = int(module.out_features)
         layer_type = "linear"
@@ -60,7 +124,7 @@ def infer_layer_info(name: str, module: nn.Module) -> dict[str, Any]:
         "name": name,
         "out_units": out_units,
         "layer_type": layer_type,
-        "activation_type": None,
+        "activation_type": activation_type,
     }
 
 
@@ -86,6 +150,7 @@ class ActivationCache:
         reducer: str | None = None,
         apply_activation: bool = False,
         activation_fn: nn.Module | None = None,
+        score_kwargs: dict[str, Any] | None = None,
     ) -> None:
         self.cache_dir = Path(cache_dir).resolve()
         self.cache_mode = cache_mode
@@ -95,6 +160,8 @@ class ActivationCache:
         self.reducer = reducer
         self.apply_activation = apply_activation
         self.activation_fn = activation_fn
+        # extra scorer settings for "scores" mode (relu_zero_guard, top_k_factor, ...)
+        self.score_kwargs = dict(score_kwargs or {})
 
     @classmethod
     def compute_cache_path(
@@ -109,6 +176,7 @@ class ActivationCache:
         active_q: float = 0.80,
         reducer: str | None = None,
         apply_activation: bool = False,
+        score_kwargs: dict[str, Any] | None = None,
     ) -> Path:
         """Compute a deterministic content-addressed directory path under ``cache_root``."""
         payload = dict(signature_fields)
@@ -121,6 +189,7 @@ class ActivationCache:
                     "active_q": active_q,
                     "reducer": reducer,
                     "apply_activation": apply_activation,
+                    **{f"score_{k}": v for k, v in sorted((score_kwargs or {}).items())},
                 }
             )
         digest = hashlib.sha1(
@@ -180,8 +249,9 @@ class ActivationCache:
 
         layers = list(target_layers) if target_layers is not None else get_maskable_layer_names(model)
         modules = dict(model.named_modules())
+        act_types = infer_activation_types(model, [n for n in layers if n in modules])
         observed_layers = {
-            name: infer_layer_info(name, modules[name])
+            name: infer_layer_info(name, modules[name], act_types.get(name))
             for name in layers
             if name in modules
         }
@@ -197,6 +267,11 @@ class ActivationCache:
             return lambda t, m=mod_ref: reduce_activation_2d(t, m).to(dtype=store_dtype)
 
         is_scores_mode = self.cache_mode == "scores"
+        act_fns = {
+            name: ActivationType.get_function(info["activation_type"])
+            for name, info in observed_layers.items()
+            if info.get("activation_type")
+        }
 
         def _on_activation(lname: str, raw: torch.Tensor, _step: int) -> None:
             if is_scores_mode:
@@ -205,9 +280,10 @@ class ActivationCache:
                     layer_type=observed_layers[lname]["layer_type"],
                     score_method=self.scoring,
                     reducer=self.reducer,
-                    activation_fn=self.activation_fn,
+                    activation_fn=self.activation_fn or act_fns.get(lname),
                     apply_activation=self.apply_activation,
                     active_q=self.active_q,
+                    **self.score_kwargs,
                 )
                 chunks[lname].append(scored.to(device="cpu", dtype=store_dtype))
             else:

@@ -24,7 +24,7 @@ class LayerSpaceConfig(BaseConfig):
     modular_space_reducer: str | None = None
     modular_space_apply_activation: bool = False
     modular_space_weighting: str = "raw"
-    modular_space_contrast: str = "distance_log"
+    modular_space_contrast: str = "distance_log"  # + "spectral" | "xclr"
 
     # Composable loss weights (0.0 = skipped)
     modular_space_loss_global: float = 1.0
@@ -56,6 +56,10 @@ class LayerSpaceConfig(BaseConfig):
     # Scoring / weighting extras
     modular_space_score_scale: float = 2.0
     modular_space_relu_zero_guard: bool = False
+    # top_k scorer: K relative to the width (spacemath.scoring.relative_k); None -> 1 - active_q
+    modular_space_top_k_factor: float | None = None
+    modular_space_top_k_min: str = "log2"
+    modular_space_top_k_max: float = 0.5
     modular_space_freq_ema_decay: float = 0.99
 
     # Contrast / repulsion extras
@@ -67,6 +71,17 @@ class LayerSpaceConfig(BaseConfig):
     modular_space_vicreg_var_weight: float = 1.0
     modular_space_vicreg_cov_weight: float = 1.0
     modular_space_vicreg_target: str = "positions"  # "positions" | "centers"
+
+    # SIGReg extras: sigreg_method "weak" | "strong" | "sphere" (SUSReg);
+    # sigreg_target "centers" | "positions" | "clusters" (two-scope: between centroids + within clusters)
+    modular_space_sigreg_min_cluster_size: int = 8
+
+    # Deterministic kernel uniformity on the sphere (0.0 = disabled)
+    modular_space_loss_uniformity: float = 0.0
+    modular_space_uniformity_kernel: str = "gaussian"  # "gaussian" | "heat" | "bandlimited"
+    modular_space_uniformity_t: float | None = None  # gaussian: t (None -> 2); heat: t*d (None -> 5)
+    modular_space_uniformity_degree: int = 2  # bandlimited max degree L
+    modular_space_uniformity_target: str = "positions"  # "positions" | "centers"
 
     # Cluster-loss warmup / quality gate
     modular_space_cluster_warmup_epochs: int = 0

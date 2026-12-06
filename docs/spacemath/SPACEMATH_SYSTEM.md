@@ -63,15 +63,19 @@ Reducers collapse architecture-specific activations into per-unit scalar summari
 | Registry Key (`SCORERS`) | Function | Thresholding / Scaling Rule |
 | :--- | :--- | :--- |
 | `"quantile"` | `score_quantile` | Per-sample `torch.quantile(values, active_q, interpolation="higher")`; supports `relu_zero_guard=False` to clamp threshold `>= eps` |
-| `"top_k"` | `score_top_k` | Fast per-sample `torch.topk` selecting roughly the top `(1 - active_q)` fraction; supports `relu_zero_guard=False` |
+| `"top_k"` | `score_top_k` | Fast per-sample `torch.topk`; K from `top_k_factor` via `relative_k` (between ⌈log₂ U⌉ and U/2), else the top `(1 - active_q)` fraction; supports `relu_zero_guard=False` |
 | `"zscore_row"` | `score_zscore_row` | Per-sample z-score across units mapped smoothly to `(-1, 1)` via `tanh(z / scale)` (`scale=2.0`) |
 | `"zscore_batch"` | `score_zscore_batch` | Per-unit z-score across the batch mapped smoothly to `(-1, 1)` via `tanh(z / scale)` (`scale=2.0`) |
-| `"abs_max_row"` | `score_abs_max_row` | Unsigned magnitude (`values.abs()`) quantile scoring for pre-activation / signed linear layers; supports `relu_zero_guard=False` |
 | `"sign_preserving_row"` | `score_sign_preserving_row` | Scales positive/negative entries independently per row around `0.0` |
 | `"sign_preserving_batch"` | `score_sign_preserving_batch` | Scales positive/negative entries independently across the whole batch around `0.0` |
+| `"sign_preserving_unit"` | `score_sign_preserving_unit` | Positive/negative entries scaled per unit across the batch (BatchNorm-like) |
+| `"firing_row"`, `"firing_unit"`, `"firing_batch"` | `score_sign_preserving_*` | Aliases: on non-negative (ReLU) input the sign-preserving scorers score silent units `-1` |
+| `"batch_top_k"` | `score_batch_top_k` | BatchTopK: one threshold per batch keeping `K x B` values (K per sample on average) |
+| `"unit_top_k"` | `score_unit_top_k` | Feature Choice: per-unit threshold, every unit on in its top `K B / U` samples (equal firing rates) |
+| `"participation_k"` | `score_participation_k` | Per-sample K = participation ratio of the positive part (parameter-free) |
 | `"softmax"` | `score_softmax` | Argmax unit(s) -> `+1.0`, all others -> `-1.0` |
 
-`activations_to_scores()` forwards `score_scale: float = 2.0` (passed as `scale` to z-score scorers) and `relu_zero_guard: bool = False` (passed to quantile/top-k/abs-max scorers to prevent zero-threshold collapse on sparse ReLU activations).
+`activations_to_scores()` forwards `score_scale: float = 2.0` (passed as `scale` to z-score scorers) and `relu_zero_guard: bool = False` (passed to quantile/top-k scorers to keep the threshold above zero on ReLU pre-activations). On rows with no negative value (ReLU outputs) the threshold is kept above zero regardless, and the z-score scorers force silent units off.
 
 > [!NOTE]
 > If `apply_activation=True` and `activation_fn` is an `nn.Softmax` instance, `activations_to_scores` forces `score_method="softmax"`.

@@ -122,6 +122,76 @@ PRESETS: dict[str, dict[str, Any]] = {
         "modular_space_sigreg_method": "weak",
         "modular_space_sigreg_target": "positions",
     },
+    # SUSReg (SPHERE-JEPA): spherical sliced Epps-Pulley on positions; weak weight (paper lambda = 0.05)
+    "susreg_positions": {
+        "modular_space_distance": "cosine",
+        "modular_space_scoring": "quantile",
+        "modular_space_weighting": "raw",
+        "modular_space_contrast": "distance_log",
+        "modular_space_loss_global": 1.0,
+        "modular_space_loss_cluster": 1.0,
+        "modular_space_loss_centers": 0.0,
+        "modular_space_loss_batch": 0.0,
+        "modular_space_loss_sigreg": 0.05,
+        "modular_space_sigreg_method": "sphere",
+        "modular_space_sigreg_target": "positions",
+    },
+    # Two-scope SIGReg: between cluster centroids + within-cluster isotropy
+    "sigreg_two_scope": {
+        "modular_space_distance": "cosine",
+        "modular_space_scoring": "quantile",
+        "modular_space_weighting": "raw",
+        "modular_space_contrast": "distance_log",
+        "modular_space_loss_global": 1.0,
+        "modular_space_loss_cluster": 1.0,
+        "modular_space_loss_centers": 0.0,
+        "modular_space_loss_batch": 0.0,
+        "modular_space_loss_sigreg": 1.0,
+        "modular_space_sigreg_method": "weak",
+        "modular_space_sigreg_target": "clusters",
+    },
+    # Distance contrast + weak deterministic heat-kernel MMD uniformity (Expanding SPHERE-JEPA)
+    "uniformity_heat": {
+        "modular_space_distance": "cosine",
+        "modular_space_scoring": "quantile",
+        "modular_space_weighting": "raw",
+        "modular_space_contrast": "distance_log",
+        "modular_space_loss_global": 1.0,
+        "modular_space_loss_cluster": 1.0,
+        "modular_space_loss_centers": 0.0,
+        "modular_space_loss_batch": 0.0,
+        "modular_space_loss_sigreg": 0.0,
+        "modular_space_loss_uniformity": 0.1,
+        "modular_space_uniformity_kernel": "heat",
+        "modular_space_uniformity_target": "positions",
+    },
+    # Spectral contrastive loss on the co-activation graph (built-in repulsion, no extra regularizer).
+    # Cosine like every preset (normalised f); override modular_space_distance="euclidean" for the
+    # paper's unconstrained form, whose optimum is spacemath.spectral_embedding.
+    "spectral": {
+        "modular_space_distance": "cosine",
+        "modular_space_scoring": "quantile",
+        "modular_space_weighting": "raw",
+        "modular_space_contrast": "spectral",
+        "modular_space_loss_global": 1.0,
+        "modular_space_loss_cluster": 1.0,
+        "modular_space_loss_centers": 0.0,
+        "modular_space_loss_batch": 0.0,
+        "modular_space_loss_sigreg": 0.0,
+    },
+    # X-CLR soft-target InfoNCE over units (softmax denominator provides uniformity)
+    "xclr": {
+        "modular_space_distance": "cosine",
+        "modular_space_scoring": "quantile",
+        "modular_space_weighting": "raw",
+        "modular_space_contrast": "xclr",
+        "modular_space_tau": 0.1,
+        "modular_space_loss_global": 1.0,
+        "modular_space_loss_cluster": 1.0,
+        "modular_space_loss_centers": 0.0,
+        "modular_space_loss_batch": 0.0,
+        "modular_space_loss_sigreg": 0.0,
+    },
 }
 
 

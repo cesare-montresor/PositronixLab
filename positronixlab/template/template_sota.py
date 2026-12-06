@@ -20,7 +20,7 @@ class TemplateAtlasV2(TemplateBase):
         # Composable stage selectors
         self.add_choice(
             "modular_space_scoring",
-            ["quantile", "top_k", "zscore_row", "zscore_batch", "abs_max_row"],
+            ["quantile", "top_k", "zscore_row", "zscore_batch", "firing_row", "firing_batch"],
             "str",
         )
         self.add_choice("modular_space_reducer", ["linear", "conv_l2", "seq_mean", "seq_cls"], "str")

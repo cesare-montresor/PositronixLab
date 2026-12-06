@@ -4,6 +4,12 @@ from positronixlab.modularcluster.labels import (
     noise_mask,
     num_clusters,
 )
+from positronixlab.modularcluster.modularcluster_bisecting import (
+    SPLIT_CRITERIA,
+    BisectNode,
+    ModularClusterBisecting,
+    anderson_darling_normal,
+)
 from positronixlab.modularcluster.modularcluster_hdbscan import (
     HDBSCAN_BACKENDS,
     ModularClusterHDBSCAN,
@@ -18,6 +24,10 @@ from positronixlab.modularcluster.streaming_cluster_tracker import (
 )
 
 __all__ = [
+    "SPLIT_CRITERIA",
+    "BisectNode",
+    "ModularClusterBisecting",
+    "anderson_darling_normal",
     "HDBSCAN_BACKENDS",
     "ModularClusterHDBSCAN",
     "default_min_cluster_size",

@@ -19,6 +19,7 @@ _LAZY_EXPORTS = {
     "ActivationCache": ("positronixlab.modularobserver.activation_cache", "ActivationCache"),
     "ModularObserver": ("positronixlab.modularobserver.modularobserver", "ModularObserver"),
     "infer_layer_info": ("positronixlab.modularobserver.activation_cache", "infer_layer_info"),
+    "infer_activation_types": ("positronixlab.modularobserver.activation_cache", "infer_activation_types"),
     "reduce_activation_2d": ("positronixlab.modularobserver.activation_cache", "reduce_activation_2d"),
 }
 
@@ -45,5 +46,6 @@ __all__ = [
     "ModularObserver",
     "extract_layer_io_metrics",
     "infer_layer_info",
+    "infer_activation_types",
     "reduce_activation_2d",
 ]

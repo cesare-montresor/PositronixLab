@@ -4,6 +4,7 @@ from collections.abc import Mapping
 from dataclasses import asdict, dataclass, fields
 from typing import Any
 
+import torch
 from torch import Tensor, nn
 
 from positronixlab.spacemath.contrast import ContrastResult, get_contrast
@@ -12,6 +13,9 @@ from positronixlab.spacemath.losses import (
     loss_centers_repulsion,
     loss_sigreg,
     loss_sigreg_centers,
+    loss_sigreg_clusters,
+    loss_uniformity,
+    loss_uniformity_centers,
     loss_vicreg,
     loss_vicreg_centers,
 )
@@ -44,6 +48,9 @@ class SpaceStepSpec:
     spatial_radius: int = 3
     score_scale: float = 2.0
     relu_zero_guard: bool = False
+    top_k_factor: float | None = None
+    top_k_min: str = "log2"
+    top_k_max: float = 0.5
 
     # Weighting stage
     weight_method: str = "raw"
@@ -51,6 +58,7 @@ class SpaceStepSpec:
     freq_ema_decay: float = 0.99
 
     # Contrast stage
+    # "distance_log" | "distance_linear" | "softmax_ce" | "simclr" | "margin" | "spectral" | "xclr"
     contrast_method: str = "distance_log"
     loss_on: float = 1.0
     loss_off: float = 1.0
@@ -65,11 +73,19 @@ class SpaceStepSpec:
     loss_batch: float = 0.0
     loss_sigreg: float = 1.0
     loss_vicreg: float = 0.0
+    loss_uniformity: float = 0.0
 
     # SIGReg options
-    sigreg_method: str = "weak"
-    sigreg_target: str = "centers"  # "centers" | "positions"
+    sigreg_method: str = "weak"  # "weak" | "strong" | "sphere" (SUSReg)
+    sigreg_target: str = "centers"  # "centers" | "positions" | "clusters" (two-scope)
     sigreg_dim: int = 64
+    sigreg_min_cluster_size: int = 8  # "clusters" target: min size for the within-cluster term
+
+    # Sphere kernel uniformity options
+    uniformity_kernel: str = "gaussian"  # "gaussian" (Wang-Isola) | "heat" | "bandlimited" (MMD)
+    uniformity_t: float | None = None  # gaussian: t (default 2); heat: t * d (default 5 -> t = 5/d)
+    uniformity_degree: int = 2  # bandlimited: max harmonic degree L
+    uniformity_target: str = "positions"  # "positions" | "centers"
 
     # VICReg options
     vicreg_var_weight: float = 1.0
@@ -118,6 +134,9 @@ _CONFIG_KEY_MAP: dict[str, str] = {
     "modular_space_spatial_radius": "spatial_radius",
     "modular_space_score_scale": "score_scale",
     "modular_space_relu_zero_guard": "relu_zero_guard",
+    "modular_space_top_k_factor": "top_k_factor",
+    "modular_space_top_k_min": "top_k_min",
+    "modular_space_top_k_max": "top_k_max",
     "modular_space_weighting": "weight_method",
     "modular_space_freq_alpha": "freq_alpha",
     "modular_space_freq_ema_decay": "freq_ema_decay",
@@ -135,6 +154,12 @@ _CONFIG_KEY_MAP: dict[str, str] = {
     "modular_space_sigreg_method": "sigreg_method",
     "modular_space_sigreg_target": "sigreg_target",
     "modular_space_sigreg_dim": "sigreg_dim",
+    "modular_space_sigreg_min_cluster_size": "sigreg_min_cluster_size",
+    "modular_space_loss_uniformity": "loss_uniformity",
+    "modular_space_uniformity_kernel": "uniformity_kernel",
+    "modular_space_uniformity_t": "uniformity_t",
+    "modular_space_uniformity_degree": "uniformity_degree",
+    "modular_space_uniformity_target": "uniformity_target",
     "modular_space_loss_vicreg": "loss_vicreg",
     "modular_space_vicreg_var_weight": "vicreg_var_weight",
     "modular_space_vicreg_cov_weight": "vicreg_cov_weight",
@@ -178,6 +203,9 @@ class SpaceStep:
             spatial_radius=s.spatial_radius,
             score_scale=s.score_scale,
             relu_zero_guard=s.relu_zero_guard,
+            top_k_factor=s.top_k_factor,
+            top_k_min=s.top_k_min,
+            top_k_max=s.top_k_max,
             eps=s.eps,
         )
 
@@ -302,6 +330,33 @@ class SpaceStep:
                     sketch_dim=s.sigreg_dim,
                     eps=s.eps,
                 )
+            elif target == "clusters":
+                labels = clusters_labels if enable_cluster else None
+                if labels is not None:
+                    labels = torch.as_tensor(labels, device=device).long().reshape(-1)
+                    if unit_mask is not None:
+                        labels = torch.where(unit_mask > 0, labels, torch.full_like(labels, -1))
+                    if not bool((labels >= 0).any()):
+                        labels = None
+                if labels is None:
+                    pts = positions[unit_mask > 0] if unit_mask is not None else positions
+                    l_sigreg = loss_sigreg(
+                        pts,
+                        space_type=self.space_type,
+                        method=s.sigreg_method,
+                        sketch_dim=s.sigreg_dim,
+                        eps=s.eps,
+                    )
+                else:
+                    l_sigreg = loss_sigreg_clusters(
+                        positions,
+                        labels,
+                        space_type=self.space_type,
+                        method=s.sigreg_method,
+                        sketch_dim=s.sigreg_dim,
+                        min_cluster_size=s.sigreg_min_cluster_size,
+                        eps=s.eps,
+                    )
             elif target == "centers":
                 if primary is not None:
                     l_sigreg = loss_sigreg_centers(
@@ -316,7 +371,7 @@ class SpaceStep:
                     l_sigreg = zero
             else:
                 raise ValueError(
-                    f"Unknown sigreg_target '{s.sigreg_target}'. Expected 'centers' or 'positions'."
+                    f"Unknown sigreg_target '{s.sigreg_target}'. Expected 'centers', 'positions' or 'clusters'."
                 )
             total_loss = total_loss + float(s.loss_sigreg) * l_sigreg
             metrics["loss_sigreg"] = l_sigreg
@@ -349,6 +404,30 @@ class SpaceStep:
                 )
             total_loss = total_loss + float(s.loss_vicreg) * l_vicreg
             metrics["loss_vicreg"] = l_vicreg
+
+        # 7) Deterministic kernel uniformity on the sphere
+        if s.loss_uniformity > 0.0:
+            u_target = str(s.uniformity_target).strip().lower()
+            u_kwargs: dict[str, Any] = dict(
+                kernel=s.uniformity_kernel,
+                t=s.uniformity_t,
+                degree=s.uniformity_degree,
+                eps=s.eps,
+            )
+            if u_target == "positions":
+                pts = positions[unit_mask > 0] if unit_mask is not None else positions
+                l_unif = loss_uniformity(pts, **u_kwargs)
+            elif u_target == "centers":
+                if primary is not None:
+                    l_unif = loss_uniformity_centers(primary.centers_on, primary.mixed, **u_kwargs)
+                else:
+                    l_unif = zero
+            else:
+                raise ValueError(
+                    f"Unknown uniformity_target '{s.uniformity_target}'. Expected 'centers' or 'positions'."
+                )
+            total_loss = total_loss + float(s.loss_uniformity) * l_unif
+            metrics["loss_uniformity"] = l_unif
 
         metrics["loss"] = total_loss
         return total_loss, metrics

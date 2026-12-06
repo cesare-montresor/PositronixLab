@@ -346,12 +346,169 @@ def contrast_margin(
     )
 
 
+@torch_compile
+def _spectral_contrast_core(
+    positions: Tensor,
+    w_on: Tensor,
+    w_off: Tensor,
+    scope_mask: Tensor,
+    use_cosine: bool,
+    weight_on: float,
+    weight_off: float,
+    eps: float,
+) -> ContrastResult:
+    """Compiled static-shape core for the spectral contrastive loss on per-scope co-activation graphs."""
+    P = F.normalize(positions, dim=-1, eps=eps) if use_cosine else positions
+    _, _, centers_on, centers_off, mixed = _scoped_weights_and_centers(P, w_on, w_off, scope_mask, eps=eps)
+
+    W = w_on.unsqueeze(1) * scope_mask.unsqueeze(0)  # (bs, K, U) in-scope active weights
+    mass = W.sum(dim=-1)  # (bs, K)
+    total = mass.pow(2).sum(dim=0)  # (K,) = sum_ij of the unnormalised in-scope graph
+    valid = (total > eps).to(P.dtype)
+    total_safe = total.clamp_min(eps)
+
+    # trace(F^T A F) = sum_b ||sum_i W_bi f_i||^2 / total
+    G = torch.matmul(W, P)  # (bs, K, D)
+    attract = G.pow(2).sum(dim=-1).sum(dim=0) / total_safe  # (K,)
+
+    # marginal p_i = sum_j A_ij ; repulsion ||F^T diag(p) F||_F^2
+    p = (W * mass.unsqueeze(-1)).sum(dim=0) / total_safe.unsqueeze(-1)  # (K, U)
+    M = torch.matmul(P.T.unsqueeze(0) * p.unsqueeze(1), P)  # (K, D, D)
+    repel = M.pow(2).sum(dim=(-1, -2))  # (K,)
+
+    n_valid = valid.sum().clamp_min(1.0)
+    loss_on = -2.0 * weight_on * (attract * valid).sum() / n_valid
+    loss_off = weight_off * (repel * valid).sum() / n_valid
+    loss = loss_on + loss_off
+    return ContrastResult(loss, loss_on, loss_off, centers_on, centers_off, mixed)
+
+
+def contrast_spectral(
+    positions: Tensor,
+    w_on: Tensor,
+    w_off: Tensor,
+    scope_mask: Tensor,
+    *,
+    space_type: str = SpaceType.COSINE,
+    weight_on: float = 1.0,
+    weight_off: float = 1.0,
+    eps: float = 1e-8,
+    **kwargs,
+) -> ContrastResult:
+    """
+    Spectral contrastive loss (HaoChen et al., NeurIPS 2021) on the batch co-activation graph,
+    one graph per scope k: A^k = W_k^T W_k / sum(W_k^T W_k), W_k = w_on restricted to scope k
+    (cluster scope -> only within-cluster pairs), p^k = A^k 1:
+
+        L_k = -2 * weight_on * trace(F^T A^k F) + weight_off * ||F^T diag(p^k) F||_F^2
+            = -2 sum_ij A_ij f_i^T f_j + sum_ij p_i p_j (f_i^T f_j)^2   (weights = 1),
+
+    averaged over scopes with active mass. Never materialises A (O(bs K U D + K U D^2)).
+    The self-pairs (A_ii = sum_b w_bi^2) are kept, as in the population objective.
+    Euclidean: the minimiser is `spacemath.spectral.spectral_embedding` (top eigenvectors of
+    D^{-1/2} A D^{-1/2}). Cosine: f is L2-normalised, so the loss becomes a bounded
+    co-activation-weighted cosine attraction plus a squared-cosine (degree-2) repulsion
+    between frequently active units; the closed form is then only a reference, not the optimum.
+    `loss_on` is the (negative) attraction term, `loss_off` the repulsion term, loss = sum.
+    `w_off` only enters the reported scope centres.
+    """
+    return _spectral_contrast_core(
+        positions,
+        w_on,
+        w_off,
+        scope_mask,
+        space_is_cosine(space_type),
+        float(weight_on),
+        float(weight_off),
+        float(eps),
+    )
+
+
+@torch_compile
+def _xclr_contrast_core(
+    positions: Tensor,
+    w_on: Tensor,
+    w_off: Tensor,
+    scope_mask: Tensor,
+    use_cosine: bool,
+    tau: float,
+    eps: float,
+) -> ContrastResult:
+    """Compiled static-shape core for X-CLR soft-target InfoNCE over unit pairs."""
+    space = SpaceType.COSINE if use_cosine else SpaceType.EUCLIDEAN
+    P = space_normalize(positions, space_type=space, eps=eps)
+    _, _, centers_on, centers_off, mixed = _scoped_weights_and_centers(P, w_on, w_off, scope_mask, eps=eps)
+
+    n_units = P.shape[0]
+    eye = torch.eye(n_units, device=P.device, dtype=torch.bool)
+    allowed = (torch.matmul(scope_mask.T, scope_mask) > 0) & ~eye  # same scope, j != i
+
+    A = torch.matmul(w_on.T, w_on) * allowed.to(P.dtype)  # (U, U) in-scope co-activation
+    row = A.sum(dim=1)
+    q = A / row.clamp_min(eps).unsqueeze(1)
+
+    if use_cosine:
+        logits = torch.matmul(P, P.T) / tau
+    else:
+        sq = P.pow(2).sum(dim=-1)
+        d2 = sq.unsqueeze(1) - 2.0 * torch.matmul(P, P.T) + sq.unsqueeze(0)
+        logits = -d2.clamp_min(0.0) / tau
+    neg = -torch.finfo(logits.dtype).max / 2.0
+    logits = logits.masked_fill(~allowed, neg)
+    logp = logits - torch.logsumexp(logits, dim=1, keepdim=True)
+    ce = -(q * logp).sum(dim=1)  # (U,)
+
+    valid = (row > eps).to(P.dtype)
+    per_scope_n = torch.matmul(scope_mask, valid)  # (K,)
+    per_scope = torch.matmul(scope_mask, ce * valid) / per_scope_n.clamp_min(1.0)
+    scope_valid = (per_scope_n > 0).to(P.dtype)
+    loss = (per_scope * scope_valid).sum() / scope_valid.sum().clamp_min(1.0)
+    zero = loss.new_zeros(())
+    return ContrastResult(loss, loss, zero, centers_on, centers_off, mixed)
+
+
+def contrast_xclr(
+    positions: Tensor,
+    w_on: Tensor,
+    w_off: Tensor,
+    scope_mask: Tensor,
+    *,
+    space_type: str = SpaceType.COSINE,
+    tau: float = 0.1,
+    eps: float = 1e-8,
+    **kwargs,
+) -> ContrastResult:
+    """
+    X-CLR soft-target InfoNCE (Sobal et al., arXiv 2407.18134) over units. For each unit i
+    with co-activation mass, target q_ij = A_ij / sum_{j != i} A_ij (A = w_on^T w_on, j in the
+    scope of i, diagonal excluded) and
+
+        CE_i = -sum_{j != i} q_ij log softmax_{j != i}(sim(f_i, f_j) / tau),
+
+    sim = cosine (cosine geometry) or -||f_i - f_j||^2 (euclidean). Averaged over units within a
+    scope, then over scopes. Scopes are assumed disjoint (global or cluster membership).
+    O(U^2) memory. DCL decoupling (dropping the positive from the denominator) is not applied:
+    with a soft target every j is partly positive, so there is no single positive to remove.
+    """
+    return _xclr_contrast_core(
+        positions,
+        w_on,
+        w_off,
+        scope_mask,
+        space_is_cosine(space_type),
+        float(tau),
+        float(eps),
+    )
+
+
 CONTRASTS: dict[str, Callable[..., ContrastResult]] = {
     "distance_log": contrast_distance_log,
     "distance_linear": contrast_distance_linear,
     "softmax_ce": contrast_softmax_ce,
     "simclr": contrast_simclr,
     "margin": contrast_margin,
+    "spectral": contrast_spectral,
+    "xclr": contrast_xclr,
 }
 
 

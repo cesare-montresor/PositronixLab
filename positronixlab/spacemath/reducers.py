@@ -26,6 +26,10 @@ def reduce_conv_locality(
     """
     Conv2d feature maps (bs, C, H, W) -> (bs, C) combining L2 magnitude and
     local max-pool concentration per sample. Already-reduced 2D (bs, C) passes through.
+
+    Sign-blind (L2 norm and |x|): on pre-activations a strongly inhibited channel scores as
+    high as a strongly firing one. Prefer ``conv_local_topk``, ``conv_gem`` or
+    ``conv_active_fraction`` for ReLU networks.
     """
     if activations.ndim == 2:
         return activations
@@ -45,7 +49,8 @@ def reduce_conv_locality(
 
 
 def reduce_conv_l2(activations: Tensor, **kwargs) -> Tensor:
-    """Conv feature maps (bs, C, ...) -> (bs, C) per-channel L2 norm."""
+    """Conv feature maps (bs, C, ...) -> (bs, C) per-channel L2 norm (sign-blind on
+    pre-activations, see ``reduce_conv_locality``)."""
     if activations.ndim == 2:
         return activations
     B, C = activations.shape[:2]
@@ -53,7 +58,8 @@ def reduce_conv_l2(activations: Tensor, **kwargs) -> Tensor:
 
 
 def reduce_conv_mean_abs(activations: Tensor, **kwargs) -> Tensor:
-    """Conv feature maps (bs, C, ...) -> (bs, C) per-channel mean absolute value."""
+    """Conv feature maps (bs, C, ...) -> (bs, C) per-channel mean absolute value (sign-blind
+    on pre-activations, see ``reduce_conv_locality``)."""
     if activations.ndim == 2:
         return activations
     B, C = activations.shape[:2]
@@ -91,6 +97,11 @@ def reduce_conv_local_topk(
          - `gamma = 1.0`: pure sum over winning patches (linear in spatial area).
 
     Supports 2D pass-through `(bs, C)` and 3D/4D/5D (`Conv1d`/`Conv2d`/`Conv3d`) tensors.
+
+    Closest published precedent: spatial winner-take-all (Makhzani & Frey 2015) and local
+    competition (DISCOVER, Panousis & Chatzis 2023). Known limits: no zero gate (a channel can
+    win a patch while silent, unless applied to ReLU output) and raw values are ranked across
+    channels, which assumes comparable channel scales.
     """
     if activations.ndim == 2:
         return activations
@@ -134,6 +145,27 @@ def reduce_conv_local_topk(
     count = mask.sum(dim=2)
     masked_sum = (patches * mask).sum(dim=2)
     return masked_sum / count.clamp_min(1.0).pow(1.0 - float(gamma))
+
+
+def reduce_conv_active_fraction(activations: Tensor, eps: float = 1e-8, **kwargs) -> Tensor:
+    """Conv maps (bs, C, ...) -> (bs, C): share of positions where the channel fires (> 0),
+    the complement of APoZ (Hu et al. 2016). Scale-free and ReLU-faithful on pre-activations;
+    blind to how strongly the channel fires."""
+    if activations.ndim == 2:
+        return activations
+    B, C = activations.shape[:2]
+    return (activations.reshape(B, C, -1) > eps).to(activations.dtype).mean(dim=2)
+
+
+def reduce_conv_gem(activations: Tensor, gem_p: float = 3.0, eps: float = 1e-8, **kwargs) -> Tensor:
+    """Conv maps (bs, C, ...) -> (bs, C): generalised mean of the ReLU output
+    (GeM, Radenovic et al. 2018), ``mean(relu(x)^p)^(1/p)``: p = 1 mean pooling, p -> inf max
+    pooling; p = 3 is the usual choice. A channel silent everywhere gives 0."""
+    if activations.ndim == 2:
+        return activations
+    B, C = activations.shape[:2]
+    pos = activations.reshape(B, C, -1).clamp_min(0.0)
+    return pos.pow(gem_p).mean(dim=2).clamp_min(eps).pow(1.0 / gem_p) * (pos.amax(dim=2) > 0)
 
 
 def reduce_seq_mean(activations: Tensor, **kwargs) -> Tensor:
@@ -182,6 +214,8 @@ REDUCERS_BY_ARCH: dict[str, dict[str, Callable[..., Tensor]]] = {
         "conv_l2": reduce_conv_l2,
         "conv_mean_abs": reduce_conv_mean_abs,
         "conv_max": reduce_conv_max,
+        "conv_active_fraction": reduce_conv_active_fraction,
+        "conv_gem": reduce_conv_gem,
     },
     "sequence": {
         "seq_mean": reduce_seq_mean,

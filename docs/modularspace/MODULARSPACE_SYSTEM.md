@@ -59,7 +59,7 @@ Eight named configurations covering the main space formulations:
 
 ### 3. `SpaceStep` & `SpaceStepSpec` (`space_step.py`)
 `SpaceStep` is a stateless, composable pipeline over generic unit tensors `positions: (U, D)` and `scores: (bs, U)` wired to `positronixlab.spacemath`:
-1. **Scoring (`spacemath.scoring.activations_to_scores`):** Reduces architecture-specific activations (e.g., `linear`, `conv_l2`, using `cnn_locality_weight` and `spatial_radius`) and maps them to `[-1, 1]` scores (`quantile`, `top_k`, `zscore_row`, `zscore_batch`, `abs_max_row`, `sign_preserving_row`, `sign_preserving_batch`, `softmax`), forwarding `score_scale` and `relu_zero_guard`.
+1. **Scoring (`spacemath.scoring.activations_to_scores`):** Reduces architecture-specific activations (e.g., `linear`, `conv_l2`, using `cnn_locality_weight` and `spatial_radius`) and maps them to `[-1, 1]` scores (`quantile`, `top_k`, `firing_row`, `firing_batch`, `zscore_row`, `zscore_batch`, `sign_preserving_row`, `sign_preserving_batch`, `softmax`; with `apply_activation`, on each layer's activation output as inferred by `modularobserver.infer_activation_types`), forwarding `score_scale` and `relu_zero_guard`.
 2. **Weighting (`spacemath.weighting`):** Produces `(w_on, w_off)` via `raw`, `inv_freq` (using running `stats`), `ema_freq` (using `ema_freq`), `inv_freq_both`, or `uniform`.
 3. **Global contrast (`loss_global > 0`):** Runs registered contrast (`distance_log`, `distance_linear`, `softmax_ce`, `simclr`, `margin`) over all active unit slots (`mask_global_scope`).
 4. **Cluster contrast (`loss_cluster > 0` and `enable_cluster=True`):** When `clusters_labels` has `K >= 2` clusters, runs contrast within each cluster (`mask_cluster_membership`), splitting mixed clusters.

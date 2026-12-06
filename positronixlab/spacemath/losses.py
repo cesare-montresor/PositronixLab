@@ -10,8 +10,10 @@ from positronixlab.spacemath.space_type import (
     SpaceType,
     distance_elementwise,
     distance_pairwise,
+    space_normalize,
     space_sigreg_prepare,
 )
+from positronixlab.spacemath.uniformity import uniformity
 
 
 def _apply_repulsion_mode(dist: Tensor, repulsion_mode: str = "linear") -> Tensor:
@@ -165,6 +167,102 @@ def loss_sigreg_centers(
     )
 
 
+def loss_sigreg_clusters(
+    positions: Tensor,
+    labels: Tensor | None,
+    *,
+    space_type: str = SpaceType.COSINE,
+    method: str = "weak",
+    sketch_dim: int = 64,
+    min_cluster_size: int = 8,
+    eps: float = 1e-8,
+) -> Tensor:
+    """
+    Two-scope SIGReg on (U, D) positions given (U,) cluster labels (-1 = noise, ignored):
+
+    - between: SIGReg on the K cluster centroids (needs K >= 2);
+    - within: for every cluster with >= `min_cluster_size` members, SIGReg on its points centred on
+      the cluster mean and rescaled to mean squared norm D, so only the *shape* (isotropy) of the
+      cluster is regularised, not its spread (which would fight cluster tightness); averaged over
+      clusters.
+
+    Returns 0.5 * (between + mean within) when both exist, else the available one. Falls back to
+    plain SIGReg on all positions when no label is valid or no term applies (e.g. before the
+    first clustering). Cosine geometry works on L2-normalised positions. Eager (dynamic shapes).
+    """
+    if labels is None:
+        return loss_sigreg(positions, space_type=space_type, method=method, sketch_dim=sketch_dim, eps=eps)
+    lab = torch.as_tensor(labels, device=positions.device).long().reshape(-1)
+    if lab.numel() != positions.shape[0]:
+        raise ValueError(f"Expected {positions.shape[0]} cluster labels, got {lab.numel()}.")
+    valid = lab >= 0
+    if not bool(valid.any()):
+        return loss_sigreg(positions, space_type=space_type, method=method, sketch_dim=sketch_dim, eps=eps)
+
+    x = space_normalize(positions, space_type=space_type, eps=eps)[valid]
+    _, inv, counts = torch.unique(lab[valid], return_inverse=True, return_counts=True)
+    num_clusters, dim = int(counts.numel()), x.shape[1]
+    sums = x.new_zeros(num_clusters, dim).index_add(0, inv, x)
+    centroids = sums / counts.to(x.dtype).unsqueeze(1)
+
+    between: Tensor | None = None
+    if num_clusters >= 2:
+        between = loss_sigreg(centroids, space_type=space_type, method=method, sketch_dim=sketch_dim, eps=eps)
+
+    within_terms: list[Tensor] = []
+    min_size = max(2, int(min_cluster_size))
+    for k, n_k in enumerate(counts.tolist()):
+        if n_k < min_size:
+            continue
+        r = x[inv == k] - centroids[k]
+        r = r * torch.rsqrt(r.pow(2).sum(dim=1).mean() / dim + eps)
+        within_terms.append(sigreg(r, sketch_dim=int(sketch_dim), method=str(method)))
+
+    if between is not None and within_terms:
+        return 0.5 * (between + torch.stack(within_terms).mean())
+    if between is not None:
+        return between
+    if within_terms:
+        return torch.stack(within_terms).mean()
+    return loss_sigreg(positions, space_type=space_type, method=method, sketch_dim=sketch_dim, eps=eps)
+
+
+def loss_uniformity(
+    x: Tensor,
+    *,
+    kernel: str = "gaussian",
+    t: float | None = None,
+    degree: int = 2,
+    eps: float = 1e-8,
+    **kwargs,
+) -> Tensor:
+    """
+    Deterministic kernel uniformity of the L2-normalised rows of x (M, D) on the sphere
+    (exact over all pairs, both geometries): 'gaussian' = Wang-Isola log-mean-exp (t default 2),
+    'heat' / 'bandlimited' = normalised zonal MMD to Unif(S^{D-1}) (see `spacemath.uniformity`).
+    """
+    if x.shape[0] <= 1:
+        return x.new_zeros(())
+    return uniformity(x, kernel=kernel, t=t, degree=degree, eps=eps)
+
+
+def loss_uniformity_centers(
+    centers: Tensor,
+    mixed: Tensor,
+    *,
+    kernel: str = "gaussian",
+    t: float | None = None,
+    degree: int = 2,
+    eps: float = 1e-8,
+    **kwargs,
+) -> Tensor:
+    """Dynamic-shape kernel uniformity applied only to active (mixed > 0) scope centers."""
+    active_mask = mixed > 0
+    if active_mask.sum() <= 1:
+        return centers.new_zeros(())
+    return loss_uniformity(centers[active_mask], kernel=kernel, t=t, degree=degree, eps=eps)
+
+
 def loss_layer_alignment(
     centers_per_layer: Sequence[Tensor] | Tensor,
     *,
@@ -195,6 +293,9 @@ LOSSES: dict[str, Callable[..., Tensor]] = {
     "batch": loss_batch_repulsion,
     "sigreg": loss_sigreg,
     "sigreg_centers": loss_sigreg_centers,
+    "sigreg_clusters": loss_sigreg_clusters,
+    "uniformity": loss_uniformity,
+    "uniformity_centers": loss_uniformity_centers,
     "vicreg": loss_vicreg,
     "vicreg_centers": loss_vicreg_centers,
     "alignment": loss_layer_alignment,

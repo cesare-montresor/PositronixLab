@@ -113,3 +113,5 @@ def test_count_pass_on_tiny_model():
     assert out.n_samples.tolist() == [16, 5]
     assert out.counts[layer].tolist() == [[16, 5]] * 3
     assert out.patterns["a"][layer].shape == (16, 3)
+    assert out.unit_counts[layer].tolist() == [[16, 5]] * 6
+    assert out.unit_rate(layer).tolist() == [[1.0, 1.0]] * 6

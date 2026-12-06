@@ -7,6 +7,8 @@ from positronixlab.spacemath.contrast import (
     contrast_margin,
     contrast_simclr,
     contrast_softmax_ce,
+    contrast_spectral,
+    contrast_xclr,
     get_contrast,
 )
 from positronixlab.spacemath.losses import (
@@ -17,6 +19,9 @@ from positronixlab.spacemath.losses import (
     loss_layer_alignment,
     loss_sigreg,
     loss_sigreg_centers,
+    loss_sigreg_clusters,
+    loss_uniformity,
+    loss_uniformity_centers,
     loss_vicreg,
     loss_vicreg_centers,
 )
@@ -40,17 +45,28 @@ from positronixlab.spacemath.scoring import (
     SCORERS,
     activations_to_scores,
     get_scorer,
-    score_abs_max_row,
+    participation_k,
+    relative_k,
+    score_batch_top_k,
     score_normalize_by_threshold,
+    score_participation_k,
     score_quantile,
     score_sign_preserving_batch,
     score_sign_preserving_row,
+    score_sign_preserving_unit,
     score_softmax,
     score_top_k,
+    score_unit_top_k,
     score_zscore_batch,
     score_zscore_row,
 )
-from positronixlab.spacemath.sigreg import sigreg, sigreg_strong, sigreg_weak
+from positronixlab.spacemath.sigreg import (
+    SIGREG_METHODS,
+    sigreg,
+    sigreg_sphere,
+    sigreg_strong,
+    sigreg_weak,
+)
 from positronixlab.spacemath.space_type import (
     SpaceType,
     distance_elementwise,
@@ -60,6 +76,20 @@ from positronixlab.spacemath.space_type import (
     space_sigreg_prepare,
 )
 from positronixlab.spacemath.spacemath import ActivationType, LayerType, SpaceMath
+from positronixlab.spacemath.spectral import (
+    coactivation_matrix,
+    spectral_contrastive_loss_dense,
+    spectral_embedding,
+)
+from positronixlab.spacemath.uniformity import (
+    UNIFORMITY_KERNELS,
+    uniformity,
+    uniformity_gaussian,
+    uniformity_mmd,
+    wasserstein_uniformity,
+    zonal_kernel,
+    zonal_kernel_coefficients,
+)
 from positronixlab.spacemath.weighting import (
     WEIGHTERS,
     get_weighter,
@@ -112,7 +142,12 @@ __all__ = [
     "score_softmax",
     "score_zscore_row",
     "score_zscore_batch",
-    "score_abs_max_row",
+    "score_sign_preserving_unit",
+    "participation_k",
+    "relative_k",
+    "score_batch_top_k",
+    "score_participation_k",
+    "score_unit_top_k",
     # Weighting, masks & stats
     "WEIGHTERS",
     "get_weighter",
@@ -136,6 +171,12 @@ __all__ = [
     "contrast_softmax_ce",
     "contrast_simclr",
     "contrast_margin",
+    "contrast_spectral",
+    "contrast_xclr",
+    # Co-activation graph & closed-form spectral embedding
+    "coactivation_matrix",
+    "spectral_embedding",
+    "spectral_contrastive_loss_dense",
     # Additional losses & SIGReg
     "LOSSES",
     "get_loss",
@@ -146,9 +187,22 @@ __all__ = [
     "loss_vicreg",
     "loss_vicreg_centers",
     "loss_layer_alignment",
+    "loss_sigreg_clusters",
+    "loss_uniformity",
+    "loss_uniformity_centers",
+    "SIGREG_METHODS",
     "sigreg",
     "sigreg_weak",
     "sigreg_strong",
+    "sigreg_sphere",
+    # Sphere uniformity (kernel MMD) & diagnostics
+    "UNIFORMITY_KERNELS",
+    "uniformity",
+    "uniformity_gaussian",
+    "uniformity_mmd",
+    "zonal_kernel",
+    "zonal_kernel_coefficients",
+    "wasserstein_uniformity",
     # Legacy / v1 SpaceMath
     "LayerType",
     "ActivationType",
