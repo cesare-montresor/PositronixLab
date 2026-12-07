@@ -59,6 +59,7 @@ ui = [
 nas = [
     "ax-platform>=1.3",
     "tabulate",  # Ax prints experiment/data summaries with DataFrame.to_markdown()
+    "sqlalchemy",  # Ax uses SQLAlchemy to store experiment data
 ]
 umap = [
     "umap-learn",
