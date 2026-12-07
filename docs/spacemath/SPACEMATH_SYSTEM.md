@@ -44,6 +44,7 @@ Reducers collapse architecture-specific activations into per-unit scalar summari
 | Registry Key (`REDUCERS`) | Function | Input Shape | Behavior |
 | :--- | :--- | :--- | :--- |
 | `"linear"` | `reduce_linear` | `(bs, U)`, `(bs, T, U)`, or `(bs, ...)` | Identity for 2D; `mean(dim=1)` for 3D; flattens trailing dims for 4D+ |
+| `"conv_mean"` | `reduce_conv_mean` | `(bs, C)` or `(bs, C, ...)` | Per-channel spatial mean (global average pooling); pass-through for 2D. Default channel readout reducer |
 | `"conv_locality"` | `reduce_conv_locality` | `(bs, C)`, `(bs, C, L)`, `(bs, C, H, W)`, or `(bs, C, D, H, W)` | Pass-through for 2D; L2 over `dim=2` for 3D; blend of per-channel L2 norm and local max-pool (of `\|x\|`) concentration for 4D/5D |
 | `"conv_local_topk"` | `reduce_conv_local_topk` | `(bs, C)` or `(bs, C, ...)` (1D/2D/3D) | Local `avg_pool` patches (`spatial_radius`) $\to$ per-patch top-$N$ channels (`top_n` or `active_q`) $\to$ global aggregation with sublinear numerosity $\bar{P} \cdot n^\gamma$ (default $\gamma = 0.25$) |
 | `"conv_l2"` | `reduce_conv_l2` | `(bs, C, ...)` | Per-channel spatial L2 norm |
@@ -54,7 +55,7 @@ Reducers collapse architecture-specific activations into per-unit scalar summari
 | `"seq_cls"` | `reduce_seq_cls` | `(bs, T, U)` | First / CLS token slice (`activations[:, 0, :]`) |
 | `"seq_energy"` | `reduce_seq_energy` | `(bs, T, U)` | L2 norm over sequence dimension (`dim=1`) |
 
-`REDUCERS_BY_ARCH` groups the same reducers by architecture family (`"linear"`, `"conv"`, `"sequence"`), and `REDUCERS` is derived as their flat union. `DEFAULT_REDUCER_BY_LAYER` maps `"linear" -> "linear"`, `"conv" / "conv2d" -> "conv_locality"`, `"conv1d" -> "conv_l2"`, and `"rnn" / "lstm" / "transformer" -> "seq_mean"`.
+`REDUCERS_BY_ARCH` groups the same reducers by architecture family (`"linear"`, `"conv"`, `"sequence"`), and `REDUCERS` is derived as their flat union. `DEFAULT_REDUCER_BY_LAYER` maps `"linear" -> "linear"`, `"conv" / "conv2d" / "conv1d" -> "conv_mean"` (was `conv_locality` / `conv_l2` before 2026-12-07), and `"rnn" / "lstm" / "transformer" -> "seq_mean"`. `resolve_channel_reducer(name)` returns `name` when it is a conv reducer, else `DEFAULT_CHANNEL_REDUCER = "conv_mean"` (used by the channel readout, where one reducer setting is shared with dense layers). The other conv reducers (`conv_max`, `conv_gem`, `conv_local_topk`, ...) are reached through `modularobserver.make_readout_transform(reducer=...)`.
 
 ### 2.3 Activation Scoring (`scoring.py`)
 
@@ -79,6 +80,8 @@ Reducers collapse architecture-specific activations into per-unit scalar summari
 
 > [!NOTE]
 > If `apply_activation=True` and `activation_fn` is an `nn.Softmax` instance, `activations_to_scores` forces `score_method="softmax"`.
+
+**Pre-reduced scoring.** `activations_to_scores(..., pre_reduced=True)` takes `(bs, U)` values that a capture-time readout already produced (channel layers: BatchNorm, activation and spatial reducer applied by `modularobserver.make_readout_transform`) and runs only the scorer: `activation_fn`, `reducer` and `layer_type` are ignored (non-2D input raises). `SpaceStep.score_activations(pre_reduced=...)` forwards it; `LayerSpace` sets it from the `observed_layers` entry's `pre_reduced` key (absent for dense layers, so their scoring is unchanged). `scorer_reducer_kwargs(active_q=..., cnn_locality_weight=..., spatial_radius=..., numerosity_gamma=..., eps=..., **ignored)` is the single mapping from scorer settings to reducer keyword arguments.
 
 ### 2.4 Weighting, Running Stats & Scope Masks (`weighting.py`)
 
