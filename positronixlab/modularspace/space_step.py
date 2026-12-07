@@ -185,8 +185,10 @@ class SpaceStep:
         *,
         layer_type: str = "linear",
         activation_fn: nn.Module | None = None,
+        pre_reduced: bool = False,
     ) -> Tensor:
-        """Convert raw layer activations into [-1, 1] unit scores using this spec."""
+        """Convert raw layer activations into [-1, 1] unit scores using this spec
+        (``pre_reduced``: see ``activations_to_scores``)."""
         s = self.spec
         return activations_to_scores(
             activations,
@@ -204,6 +206,7 @@ class SpaceStep:
             top_k_min=s.top_k_min,
             top_k_max=s.top_k_max,
             eps=s.eps,
+            pre_reduced=pre_reduced,
         )
 
     def compute_loss(

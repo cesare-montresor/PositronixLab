@@ -320,6 +320,28 @@ def get_scorer(name: str) -> Callable[..., Tensor]:
     return SCORERS[key]
 
 
+def scorer_reducer_kwargs(
+    *,
+    active_q: float = 0.8,
+    cnn_locality_weight: float = 0.5,
+    spatial_radius: int = 3,
+    numerosity_gamma: float = 0.25,
+    eps: float = 1e-8,
+    **_ignored: object,
+) -> dict[str, float | int]:
+    """Reducer keyword arguments derived from scorer settings, as ``activations_to_scores``
+    passes them (``locality_weight``, ``spatial_radius``, ``active_q``, ``gamma``, ``eps``).
+    Extra scorer-only keys (``top_k_factor``, ``relu_zero_guard``...) are ignored, so a full
+    scorer kwargs dict can be passed through."""
+    return {
+        "locality_weight": cnn_locality_weight,
+        "spatial_radius": spatial_radius,
+        "active_q": active_q,
+        "gamma": numerosity_gamma,
+        "eps": eps,
+    }
+
+
 def activations_to_scores(
     activations: Tensor,
     *,
@@ -338,25 +360,41 @@ def activations_to_scores(
     top_k_min: str | float = "log2",
     top_k_max: float = 0.5,
     eps: float = 1e-8,
+    pre_reduced: bool = False,
 ) -> Tensor:
-    """Convert raw layer activations into standardized [-1, 1] unit scores (bs, U)."""
-    x = activations
-    if apply_activation and activation_fn is not None:
-        x = activation_fn(x)
+    """Convert raw layer activations into standardized [-1, 1] unit scores (bs, U).
 
-    reducer_name = reducer or DEFAULT_REDUCER_BY_LAYER.get(str(layer_type).lower(), "linear")
-    reducer_fn = get_reducer(reducer_name)
-    values = reducer_fn(
-        x,
-        locality_weight=cnn_locality_weight,
-        spatial_radius=spatial_radius,
-        active_q=active_q,
-        gamma=numerosity_gamma,
-        eps=eps,
-    )
+    ``pre_reduced=True``: ``activations`` are already the (bs, U) unit values of a readout
+    (``modularobserver.make_readout_transform``: norm, activation and spatial reducer applied
+    at capture), so neither ``activation_fn`` nor a reducer is applied again; only the scorer
+    runs. ``layer_type`` and ``reducer`` are then ignored.
+    """
+    x = activations
+    if pre_reduced:
+        if x.ndim != 2:
+            raise ValueError(f"pre_reduced activations must be (bs, U), got shape {tuple(x.shape)}")
+        values = x
+    else:
+        if apply_activation and activation_fn is not None:
+            x = activation_fn(x)
+
+        reducer_name = reducer or DEFAULT_REDUCER_BY_LAYER.get(str(layer_type).lower(), "linear")
+        reducer_fn = get_reducer(reducer_name)
+        values = reducer_fn(
+            x,
+            **scorer_reducer_kwargs(
+                active_q=active_q,
+                cnn_locality_weight=cnn_locality_weight,
+                spatial_radius=spatial_radius,
+                numerosity_gamma=numerosity_gamma,
+                eps=eps,
+            ),
+        )
 
     effective_method = (
-        "softmax" if (apply_activation and isinstance(activation_fn, nn.Softmax)) else score_method
+        "softmax"
+        if (not pre_reduced and apply_activation and isinstance(activation_fn, nn.Softmax))
+        else score_method
     )
     scorer_fn = get_scorer(effective_method)
     return scorer_fn(

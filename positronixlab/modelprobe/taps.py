@@ -13,6 +13,7 @@ from torch.utils.hooks import RemovableHandle
 
 from positronixlab.modelprobe.bus import ActivationBus, ActivationFrame
 from positronixlab.modelprobe.topology import ProbeNode
+from positronixlab.spacemath.reducers import reduce_conv_mean
 
 PreForwardCallback = Callable[..., Any]
 ForwardCallback = Callable[..., Any]
@@ -29,10 +30,11 @@ class FXTraceError(RuntimeError):
 
 
 def _reduce_conv_2d(tensor: torch.Tensor) -> torch.Tensor:
-    """Reduce ``_ConvNd`` output ``(B, C, *spatial)`` to ``(B, C)`` (handles Conv1d/2d/3d)."""
-    if tensor.ndim <= 2:
-        return tensor
-    return tensor.mean(dim=tuple(range(2, tensor.ndim)))
+    """Reduce ``_ConvNd`` output ``(B, C, *spatial)`` to ``(B, C)`` (handles Conv1d/2d/3d).
+
+    Plain spatial mean (``spacemath`` ``conv_mean``), no norm or activation; kept for
+    backward compatibility. Per-layer channel readouts: ``modularobserver.make_readout_tap_transform``."""
+    return reduce_conv_mean(tensor)
 
 
 def _reduce_tensor_2d(tensor: torch.Tensor) -> torch.Tensor:

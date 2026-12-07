@@ -21,7 +21,13 @@ from positronixlab.modelprobe import (
     UnboundedPolicy,
     per_node_transform,
 )
-from positronixlab.spacemath.scoring import activations_to_scores
+from positronixlab.modularobserver.readout import (
+    LayerReadout,
+    infer_layer_readouts,
+    make_readout_transform,
+)
+from positronixlab.spacemath.reducers import reduce_conv_mean, resolve_channel_reducer
+from positronixlab.spacemath.scoring import activations_to_scores, scorer_reducer_kwargs
 from positronixlab.spacemath.types import ActivationType
 from positronixlab.utils.layers import get_maskable_layer_names, unpack_batch
 
@@ -31,25 +37,19 @@ CACHE_FORMAT_VERSION = 4  # 4: observed_layers carry inferred activation_type
 
 
 def reduce_activation_2d(act: torch.Tensor, module: nn.Module | None = None) -> torch.Tensor:
-    """Reduce a layer activation tensor to 2D shape ``(B, U)``."""
+    """Reduce a layer activation tensor to 2D shape ``(B, U)``.
+
+    Kept for backward compatibility: conv maps are plain-mean pooled (``conv_mean``) with no
+    norm or activation. Channel readouts go through ``make_readout_transform``."""
     if act.ndim == 2:
         return act
     if isinstance(module, nn.modules.conv._ConvNd):
-        return act.mean(dim=tuple(range(2, act.ndim)))
+        return reduce_conv_mean(act)
     if act.ndim == 4:
         return act.mean(dim=(2, 3))
     if act.ndim == 3:
         return act.mean(dim=1)
     return act.reshape(act.shape[0], -1)
-
-
-# Ops that sit between a layer and its activation without changing which units are silent:
-# they keep the sign of every element (dropout scales, pooling/reshaping only select or move).
-_SIGN_PRESERVING_MODULES = (nn.Dropout, nn.Dropout1d, nn.Dropout2d, nn.Dropout3d, nn.Identity,
-                            nn.Flatten, nn.MaxPool1d, nn.MaxPool2d, nn.MaxPool3d)
-_SIGN_PRESERVING_CALLS = {"dropout", "max_pool1d", "max_pool2d", "max_pool3d", "flatten",
-                          "view", "reshape", "contiguous"}
-_ACTIVATION_CALLS = {"relu": "relu", "relu_": "relu", "leaky_relu": "leakyrelu", "leaky_relu_": "leakyrelu"}
 
 
 def infer_activation_types(model: nn.Module, layer_names: Iterable[str]) -> dict[str, str | None]:
@@ -60,54 +60,32 @@ def infer_activation_types(model: nn.Module, layer_names: Iterable[str]) -> dict
     when it is a ReLU or leaky ReLU (module, ``F.``/``torch.`` function or tensor method).
     Anything else in between (e.g. BatchNorm, a residual add), several consumers, or a model
     that cannot be traced gives None: the activation then does not act on this output alone.
+    Thin view over :func:`~positronixlab.modularobserver.readout.infer_layer_readouts`
+    (which also follows one BatchNorm); a layer whose readout has a norm reports None here.
     """
-    names = list(layer_names)
-    result: dict[str, str | None] = dict.fromkeys(names)
-    try:
-        import torch.fx
-
-        graph = torch.fx.symbolic_trace(model).graph
-    except Exception as exc:  # noqa: BLE001 - untraceable models fall back to "unknown"
-        logger.warning("Activation inference: model is not fx-traceable (%s); scoring raw outputs", exc)
-        return result
-    modules = dict(model.named_modules())
-
-    def _op_name(node: Any) -> str | None:
-        if node.op == "call_module":
-            mod = modules.get(str(node.target))
-            if isinstance(mod, nn.ReLU):
-                return "relu"
-            if isinstance(mod, nn.LeakyReLU):
-                return "leaky_relu"
-            if isinstance(mod, _SIGN_PRESERVING_MODULES):
-                return "dropout"
-            return None
-        if node.op in ("call_function", "call_method"):
-            return getattr(node.target, "__name__", str(node.target))
-        return None
-
-    wanted = set(names)
-    for node in graph.nodes:
-        if node.op != "call_module" or str(node.target) not in wanted:
-            continue
-        cur = node
-        while len(cur.users) == 1:
-            nxt = next(iter(cur.users))
-            op = _op_name(nxt)
-            if op in _ACTIVATION_CALLS:
-                result[str(node.target)] = _ACTIVATION_CALLS[op]
-                break
-            if op not in _SIGN_PRESERVING_CALLS:
-                break
-            cur = nxt
-    return result
+    readouts = infer_layer_readouts(model, layer_names)
+    return {name: (r.activation if r.norm is None else None) for name, r in readouts.items()}
 
 
-def infer_layer_info(name: str, module: nn.Module, activation_type: str | None = None) -> dict[str, Any]:
+def infer_layer_info(
+    name: str,
+    module: nn.Module,
+    activation_type: str | None = None,
+    *,
+    readout: LayerReadout | None = None,
+    reducer: str | None = None,
+    apply_activation: bool = False,
+) -> dict[str, Any]:
     """Build an ``observed_layers`` metadata entry compatible with :class:`LayerSpace`.
 
     ``activation_type`` (see :func:`infer_activation_types`) lets the scorers work on the
-    activation's output when ``apply_activation`` is set."""
+    activation's output when ``apply_activation`` is set.
+
+    ``readout`` of a channel (conv) layer captured through ``make_readout_transform`` adds
+    ``readout`` (the :class:`LayerReadout` as a dict), ``readout_reducer`` (resolved conv
+    reducer), ``readout_apply_activation`` and ``pre_reduced=True`` (score without re-applying
+    activation or reducer), and sets ``activation_type`` to the readout's activation. Dense
+    entries never get extra keys."""
     if isinstance(module, nn.Linear):
         out_units = int(module.out_features)
         layer_type = "linear"
@@ -121,12 +99,19 @@ def infer_layer_info(name: str, module: nn.Module, activation_type: str | None =
         w = getattr(module, "weight", None)
         out_units = int(w.shape[0]) if isinstance(w, torch.Tensor) and w.ndim >= 1 else 0
         layer_type = "linear"
-    return {
+    info: dict[str, Any] = {
         "name": name,
         "out_units": out_units,
         "layer_type": layer_type,
         "activation_type": activation_type,
     }
+    if readout is not None and readout.unit_kind == "channel":
+        info["activation_type"] = readout.activation
+        info["readout"] = readout.to_dict()
+        info["readout_reducer"] = resolve_channel_reducer(reducer)
+        info["readout_apply_activation"] = bool(apply_activation)
+        info["pre_reduced"] = True
+    return info
 
 
 class ActivationCache:
@@ -178,8 +163,15 @@ class ActivationCache:
         reducer: str | None = None,
         apply_activation: bool = False,
         score_kwargs: dict[str, Any] | None = None,
+        channel_readout: bool = False,
     ) -> Path:
-        """Compute a deterministic content-addressed directory path under ``cache_root``."""
+        """Compute a deterministic content-addressed directory path under ``cache_root``.
+
+        ``channel_readout=True`` (the model has conv layers, see ``has_channel_units``): conv
+        layers are captured through their readout, so the readout settings (point, resolved
+        conv reducer, ``apply_activation``) join the key in both modes. Left False, the path
+        is the same as before readouts existed (FC caches stay valid).
+        """
         payload = dict(signature_fields)
         payload["cache_mode"] = cache_mode
         payload["cache_dtype"] = cache_dtype
@@ -193,12 +185,36 @@ class ActivationCache:
                     **{f"score_{k}": v for k, v in sorted((score_kwargs or {}).items())},
                 }
             )
+        if channel_readout:
+            payload.update(
+                {
+                    "readout_point": "pre_residual",
+                    "readout_reducer": resolve_channel_reducer(reducer),
+                    "readout_apply_activation": bool(apply_activation),
+                }
+            )
         digest = hashlib.sha1(
             json.dumps(payload, sort_keys=True, default=str).encode("utf-8"),
             usedforsecurity=False,
         ).hexdigest()[:12]
         safe_prefix = quote(prefix, safe="._-")
         return Path(cache_root).resolve() / f"{safe_prefix}__{cache_mode}__{digest}"
+
+    def _readouts_match(self, observed_layers: dict[str, Any]) -> bool:
+        """Conv entries must carry a readout built with this cache's reducer and
+        ``apply_activation`` (a conv entry without one predates readouts: stale)."""
+        want_reducer = resolve_channel_reducer(self.reducer)
+        for info in observed_layers.values():
+            if not isinstance(info, dict) or info.get("layer_type") != "conv":
+                continue
+            if "readout" not in info:
+                return False
+            if (
+                info.get("readout_reducer") != want_reducer
+                or info.get("readout_apply_activation") != bool(self.apply_activation)
+            ):
+                return False
+        return True
 
     def try_load(self) -> tuple[dict[str, Any], dict[str, torch.Tensor]] | None:
         """Load cached ``(metadata, tensors)`` from disk if valid, else return ``None``."""
@@ -213,6 +229,7 @@ class ActivationCache:
                 or meta.get("format_version") != CACHE_FORMAT_VERSION
                 or meta.get("cache_mode") != self.cache_mode
                 or not meta.get("observed_layers")
+                or not self._readouts_match(meta["observed_layers"])
             ):
                 return None
             tensors = torch.load(tensors_path, map_location="cpu", weights_only=True)
@@ -245,9 +262,18 @@ class ActivationCache:
 
         layers = list(target_layers) if target_layers is not None else get_maskable_layer_names(model)
         modules = dict(model.named_modules())
-        act_types = infer_activation_types(model, [n for n in layers if n in modules])
+        readouts = infer_layer_readouts(model, [n for n in layers if n in modules])
+        # same values as infer_activation_types (one trace for both)
+        act_types = {n: (r.activation if r.norm is None else None) for n, r in readouts.items()}
         observed_layers = {
-            name: infer_layer_info(name, modules[name], act_types.get(name))
+            name: infer_layer_info(
+                name,
+                modules[name],
+                act_types.get(name),
+                readout=readouts.get(name),
+                reducer=self.reducer,
+                apply_activation=self.apply_activation,
+            )
             for name in layers
             if name in modules
         }
@@ -257,12 +283,32 @@ class ActivationCache:
         store_dtype = torch.float16 if self.cache_dtype == "float16" else torch.float32
         chunks: dict[str, list[torch.Tensor]] = {name: [] for name in observed_layers}
 
+        is_scores_mode = self.cache_mode == "scores"
+        reducer_kwargs = scorer_reducer_kwargs(active_q=self.active_q, **self.score_kwargs)
+        channel_transforms = {
+            name: make_readout_transform(
+                r,
+                modules,
+                reducer=self.reducer,
+                apply_activation=self.apply_activation,
+                reducer_kwargs=reducer_kwargs,
+            )
+            for name, r in readouts.items()
+            if r.unit_kind == "channel" and name in observed_layers
+        }
+
         @per_node_transform
-        def _reduce_and_cast(node: ProbeNode):
+        def _capture_transform(node: ProbeNode):
+            channel_fn = channel_transforms.get(node.name)
+            if channel_fn is not None:
+                if is_scores_mode:
+                    return channel_fn
+                return lambda t, f=channel_fn: f(t).to(dtype=store_dtype)
+            if is_scores_mode:
+                return None  # dense layers are scored on the raw output, as before
             mod_ref = node.module_ref
             return lambda t, m=mod_ref: reduce_activation_2d(t, m).to(dtype=store_dtype)
 
-        is_scores_mode = self.cache_mode == "scores"
         act_fns = {
             name: ActivationType.get_function(info["activation_type"])
             for name, info in observed_layers.items()
@@ -271,14 +317,16 @@ class ActivationCache:
 
         def _on_activation(lname: str, raw: torch.Tensor, _step: int) -> None:
             if is_scores_mode:
+                info = observed_layers[lname]
                 scored = activations_to_scores(
                     raw,
-                    layer_type=observed_layers[lname]["layer_type"],
+                    layer_type=info["layer_type"],
                     score_method=self.scoring,
                     reducer=self.reducer,
                     activation_fn=self.activation_fn or act_fns.get(lname),
                     apply_activation=self.apply_activation,
                     active_q=self.active_q,
+                    pre_reduced=bool(info.get("pre_reduced", False)),
                     **self.score_kwargs,
                 )
                 chunks[lname].append(scored.to(device="cpu", dtype=store_dtype))
@@ -290,7 +338,7 @@ class ActivationCache:
                 model,
                 mode="fx",
                 target_layers=list(observed_layers.keys()),
-                tap_transform=None if is_scores_mode else _reduce_and_cast,
+                tap_transform=_capture_transform,
                 backpressure=UnboundedPolicy(),
                 async_drain=True,
                 use_side_stream=True,

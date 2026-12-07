@@ -7,6 +7,7 @@ under a single contract keyed by canonical dotted PyTorch module names.
 
 from __future__ import annotations
 
+import logging
 import math
 import zlib
 from collections.abc import Iterable, Mapping
@@ -19,6 +20,8 @@ import torch.nn as nn
 
 from positronixlab.utils.utils import load_data, save_data
 
+logger = logging.getLogger(__name__)
+
 Granularity = Literal["unit", "weight"]
 BiasMode = Literal["keep", "mask"]
 AblationMode = Literal[
@@ -28,6 +31,14 @@ AblationMode = Literal[
     "randomly_sampled",
     "complement_sampled",
 ]
+
+
+def _units_fully_removed(removed: torch.Tensor, module: nn.Module) -> torch.Tensor:
+    """``(out_units,)`` bool: units whose every weight is in ``removed`` (``weight.shape``)."""
+    r = removed.bool()
+    if type(module).__name__ == "Conv1D" and r.ndim == 2:  # GPT-2 Conv1D: (in, out)
+        return r.all(dim=0)
+    return r.reshape(r.shape[0], -1).all(dim=1)
 
 
 def _broadcast_unit_mask_to_weight(
@@ -448,7 +459,16 @@ class MaskApplier:
       Note that downstream ``BatchNorm``/``LayerNorm`` layers are not masked unless explicitly
       present in ``mask``; their affine shift can still produce non-zero outputs for zeroed units.
 
-    Guarantees exact restoration of original weights (and biases) even if an exception is raised.
+    ``ablate_norm`` (default False: weight-only, like the Csordás/Lepori baselines): zeroing a
+    conv filter followed by BatchNorm does not silence the channel, BN re-adds
+    ``beta - gamma * mean / std``. With True, every unit whose weights are all removed by the
+    mask (``retain``: outside it; ``zero_ablate`` and the sampled controls: the ablated ones;
+    ``random_ablate`` replaces weights and is skipped) also gets the ``weight`` and ``bias`` of
+    its following BatchNorm channel zeroed (found with ``modularobserver.infer_layer_readouts``),
+    so it outputs exact zeros there.
+
+    Guarantees exact restoration of original weights (and biases, and BatchNorm affine
+    parameters) even if an exception is raised.
     """
 
     def __init__(
@@ -459,6 +479,7 @@ class MaskApplier:
         exclude_layers: Iterable[str] = (),
         seed: int | None = None,
         bias_mode: BiasMode = "keep",
+        ablate_norm: bool = False,
     ) -> None:
         if mode not in (
             "retain",
@@ -476,8 +497,10 @@ class MaskApplier:
         self.exclude_layers = set(exclude_layers)
         self.seed = seed
         self.bias_mode = bias_mode
+        self.ablate_norm = bool(ablate_norm)
         self._backups: dict[str, torch.Tensor] = {}
         self._bias_backups: dict[str, torch.Tensor] = {}
+        self._norm_backups: dict[str, tuple[torch.Tensor, torch.Tensor]] = {}
 
     def __enter__(self) -> nn.Module:
         try:
@@ -492,6 +515,7 @@ class MaskApplier:
         modules = dict(self.model.named_modules())
         seen_ptrs: set[int] = set()
         seen_bias_ptrs: set[int] = set()
+        removed_units: dict[str, torch.Tensor] = {}
 
         with torch.no_grad():
             for layer_name, m_bool in weight_mask.masks.items():
@@ -519,11 +543,14 @@ class MaskApplier:
                     gen.manual_seed(layer_seed)
 
                 sampled_units: torch.Tensor | None = None
+                removed: torch.Tensor | None = None  # weights set to zero (ablate_norm)
 
                 if self.mode == "retain":
-                    weight.data.masked_fill_(~m, 0)
+                    removed = ~m
+                    weight.data.masked_fill_(removed, 0)
                 elif self.mode == "zero_ablate":
-                    weight.data.masked_fill_(m, 0)
+                    removed = m
+                    weight.data.masked_fill_(removed, 0)
                 elif self.mode == "random_ablate":
                     rand_w = torch.empty_like(weight.data)
                     if rand_w.ndim >= 2:
@@ -548,7 +575,11 @@ class MaskApplier:
                         sampled_units = sampled
                     else:
                         ablate = sampled.expand_as(weight)
+                    removed = ablate
                     weight.data.masked_fill_(ablate, 0)
+
+                if self.ablate_norm and removed is not None:
+                    removed_units[layer_name] = _units_fully_removed(removed.expand_as(weight), mod)
 
                 if self.bias_mode == "mask":
                     bias = getattr(mod, "bias", None)
@@ -599,6 +630,34 @@ class MaskApplier:
                                     )
                                     bias.data.masked_fill_(b_ablate, 0)
 
+        if removed_units:
+            self._ablate_norms(removed_units)
+
+    def _ablate_norms(self, removed_units: dict[str, torch.Tensor]) -> None:
+        """Zero the BatchNorm affine channels that follow fully removed units."""
+        from positronixlab.modularobserver.readout import infer_layer_readouts
+
+        readouts = infer_layer_readouts(self.model, list(removed_units))
+        modules = dict(self.model.named_modules())
+        with torch.no_grad():
+            for layer_name, units_off in removed_units.items():
+                readout = readouts.get(layer_name)
+                norm_name = readout.norm if readout is not None else None
+                if norm_name is None or norm_name in self._norm_backups or not bool(units_off.any()):
+                    continue
+                bn = modules[norm_name]
+                w = getattr(bn, "weight", None)
+                b = getattr(bn, "bias", None)
+                if not (isinstance(w, torch.Tensor) and isinstance(b, torch.Tensor)):
+                    logger.warning("ablate_norm: %s is not affine; %s units not silenced", norm_name, layer_name)
+                    continue
+                if w.shape[0] != units_off.shape[0]:
+                    continue
+                self._norm_backups[norm_name] = (w.data.detach().clone(), b.data.detach().clone())
+                off = units_off.to(w.device)
+                w.data.masked_fill_(off, 0)
+                b.data.masked_fill_(off, 0)
+
     def _native_sampling_space(
         self,
         layer_name: str,
@@ -637,8 +696,19 @@ class MaskApplier:
                 bias = getattr(mod, "bias", None) if mod is not None else None
                 if isinstance(bias, torch.Tensor):
                     bias.data.copy_(orig_b)
+            for norm_name, (orig_nw, orig_nb) in reversed(list(self._norm_backups.items())):
+                bn = modules.get(norm_name)
+                if bn is None:
+                    continue
+                nw = getattr(bn, "weight", None)
+                nb = getattr(bn, "bias", None)
+                if isinstance(nw, torch.Tensor):
+                    nw.data.copy_(orig_nw)
+                if isinstance(nb, torch.Tensor):
+                    nb.data.copy_(orig_nb)
         self._backups.clear()
         self._bias_backups.clear()
+        self._norm_backups.clear()
 
     def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
         self._restore()
