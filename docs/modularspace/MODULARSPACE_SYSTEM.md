@@ -13,27 +13,27 @@
 
 ```text
 positronixlab/modularspace/
-├── __init__.py            # Public exports (ModularOverSpace lazy-loaded)
+├── __init__.py            # Public exports
 ├── config.py              # LayerSpaceConfig (BaseConfig subclass, Ax-friendly flat fields)
 ├── presets.py             # named presets (distance_sigreg_*, softmax_ce*, vicreg_*, simclr_vicreg)
 ├── space_step.py          # SpaceStepSpec & stateless SpaceStep runner over spacemath primitives
 ├── early_stopping.py      # SpaceEarlyStopConfig, LayerStopDecision, SpaceEarlyStopper
 ├── layerspace.py          # Current per-layer CU embedding space (LayerSpace)
 ├── modularspace.py        # Retired V1 per-layer space (ModularSpace), full path only
-├── modularoverspace.py    # Per-layer wrapper around ClusterTracker (ModularOverSpace)
-└── custertracker.py       # Cluster identity tracker (ClusterTracker / ClusterIdentityTracker)
+├── cluster_identity.py    # Cluster lineages across re-clusterings (ClusterIdentityTracker, match_clusters)
+└── modelspace.py          # Shared space of the clusters of every layer (ModelSpace, ModelSpaceConfig)
 
 # Companion top-level directories:
 # docs/modularspace/       # System/usage docs + design notes (layerloss.md, cluster_identity_tracking.md)
-# tests/modularspace/      # Unit tests for LayerSpace, SpaceStep, config/presets, ModularSpace, ClusterTracker
-# examples/modularspace/   # Runnable CPU examples & Dash demos (minimal ClusterTracker: example_clustertracker_minimal.py)
+# tests/modularspace/      # Unit tests for LayerSpace, SpaceStep, config/presets, ModularSpace, cluster identity, ModelSpace
+# examples/modularspace/   # Runnable CPU examples & Dash demos
 ```
 
 ## Components
 
 ### 1. `LayerSpaceConfig` (`config.py`)
 A framework-independent `BaseConfig` dataclass containing flat, Ax-sweepable hyperparameters:
-- **Geometry & optimization:** `modular_space_size`, `modular_space_lr`, `modular_space_active_q`, `modular_space_distance` (`"cosine"` | `"euclidean"`), `modular_overspace_size`, `modular_modularize_decay`, `space_epochs`.
+- **Geometry & optimization:** `modular_space_size`, `modular_space_lr`, `modular_space_active_q`, `modular_space_distance` (`"cosine"` | `"euclidean"`), `modular_modularize_decay`, `space_epochs`.
 - **Stage selectors:** `modular_space_scoring`, `modular_space_reducer`, `modular_space_apply_activation`, `modular_space_weighting`, `modular_space_contrast`.
 - **Conditional loss weights (`0.0` skips the term):** `modular_space_loss_global`, `modular_space_loss_on`, `modular_space_loss_off`, `modular_space_loss_cluster`, `modular_space_loss_batch`, `modular_space_loss_sigreg`, `modular_space_loss_vicreg`.
 - **Method-specific knobs & spatial radius:** `modular_space_tau`, `modular_space_freq_alpha`, `modular_space_sigreg_method` (`"weak"` | `"strong"`), `modular_space_sigreg_target` (`"centers"` | `"positions"`), `modular_space_sigreg_dim`, `modular_cnn_locality`, `modular_space_spatial_radius` (`3`).
@@ -89,9 +89,15 @@ Manages per-layer `positions`, `optimizers`, optional `stats`, `ema_freq` (alloc
 ### 6. `ModularSpace` (`modularspace.py`)
 Retired method, kept for the record (see `docs/methods/METHODS_GUIDE.md`): V1 implementation using the retired `SpaceMath` and `@staticmethod_compile`. Not exported; import `positronixlab.modularspace.modularspace.ModularSpace` and configure it with `positronixlab.pipeline.pipeline_config_v1.PipelineConfigV1`.
 
-### 7. `ClusterTracker` & `ModularOverSpace` (`custertracker.py`, `modularoverspace.py`)
-Tracks cluster identities across independent re-clusterings of `N` fixed items and maintains temporally stable outer-space coordinates `O_t: [K_t, d_out]`:
-- Computes the `[K_new, K_old]` overlap matrix via vectorized one-hot matmul (`O(N * K_old * K_new)`). `_one_hot(assignment, k)` validates that all non-negative cluster IDs are `< k` (raising `ValueError` otherwise).
-- Supports bounded event history via `max_history: int | None = None` (truncating older entries when set; `<= 0` disables recording).
-- Classifies transitions: `init`, `match`, `split`, `merge`, `switch`, `add`, `remove` (see [cluster_identity_tracking.md](cluster_identity_tracking.md) for the mathematical specification).
-- `ModularOverSpace` owns one `ClusterTracker` per `layer_id` and records states, outer positions, events, and optional event-count stats.
+### 7. `ClusterIdentityTracker` (`cluster_identity.py`)
+Persistent cluster identities (lineages) across re-clusterings of the same units, matched by shared members only (no geometry):
+- `overlap_matrix(old, new)`: `[K_new, K_old]` shared-unit counts by one-hot matmul (`-1` = noise, ignored).
+- `match_clusters(old, new, fraction=0.5)`: strict majorities on both sides (unique by construction) classify each new cluster as `survive`, `merge`, `split` or `new`, with the sources and weights to place it from; old clusters carried by none `ended`.
+- `ClusterIdentityTracker.step(labels)` returns a `ClusterTransition` with lineage ids (never reused). It does not own positions. Specification: [cluster_identity_tracking.md](cluster_identity_tracking.md).
+
+### 8. `ModelSpace` & `ModelSpaceConfig` (`modelspace.py`)
+The clusters of every layer as points of one shared space, trained with the same `SpaceStep` losses one level up:
+- `ModelSpaceConfig`: its own `model_space_*` settings (size, lr, distance, SpaceStep losses, cluster scores, identity fraction, readout membership and coverage); `model_space_step_spec(config)` maps them to a `SpaceStepSpec`. Weightings: `raw` / `uniform` only (no running stats).
+- Per-sample cluster scores from unit scores: `spacemath.cluster_scores` (reducer `mean` / `active_fraction` / `energy` / `max`, then `none` or any scorer, per layer or model-wide).
+- One slot per lineage in a fixed-capacity table masked by `unit_mask` (doubles when full). `update_labels(layer, labels)` applies a transition: survive untouched; merge = size-weighted mean; split = parent + `model_space_split_noise`; new = overlap-weighted mean + noise (random without sources); moved, created and freed slots get zero Adam moments.
+- `step(unit_scores, model_labels=None)` runs one optimisation step; `points()` returns the occupied slots (layer, cluster id, lineage, position) for model-level clustering and `tasks.model_readout`.

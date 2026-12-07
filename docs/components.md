@@ -17,7 +17,7 @@ Frozen-model activation cache built on `modelprobe`:
 ### `spacemath` & `modularspace`
 Projects computation units (CUs — neurons, channels, or heads) into a decoupled embedding space where functional computational groups (CGs) emerge via contrastive learning:
 - `spacemath`: modular primitives for functional scoring (`[-1, 1]`), weighting, contrastive kernels (InfoNCE, SimCLR, margin), regularization/repulsion losses (global, cluster, SIGReg, VICReg), and `torch.compile`-accelerated kernels; `LayerType`/`ActivationType` enums in `spacemath.types` (retired v1 `SpaceMath` kept at its full path).
-- `modularspace`: `LayerSpace`, `LayerSpaceConfig`, `SpaceStep`, 8 presets (`PRESETS`), `SpaceEarlyStopper`, `ModularOverSpace`, and `ClusterTracker` (`ClusterIdentityTracker`).
+- `modularspace`: `LayerSpace`, `LayerSpaceConfig`, `SpaceStep`, 8 presets (`PRESETS`), `SpaceEarlyStopper`, `ClusterIdentityTracker`, and `ModelSpace` (`ModelSpaceConfig`).
 
 ### `modularcluster`
 Adaptive clustering and identity tracking over CU embeddings:

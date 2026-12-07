@@ -7,7 +7,7 @@ from positronixlab.pipeline.config import BaseConfig
 
 @dataclass
 class LayerSpaceConfig(BaseConfig):
-    """Composable hyperparameter config for `LayerSpace` / `SpaceStep` / `ModularOverSpace`."""
+    """Composable hyperparameter config for `LayerSpace` / `SpaceStep` (the model space has `ModelSpaceConfig`)."""
 
     space_epochs: int = 1
 
@@ -17,7 +17,6 @@ class LayerSpaceConfig(BaseConfig):
     modular_space_active_q: float = 0.80
     modular_space_distance: str = "cosine"
     modular_modularize_decay: float = 0.95
-    modular_overspace_size: int = 10
 
     # Composable SpaceStep stage selectors
     modular_space_scoring: str = "quantile"

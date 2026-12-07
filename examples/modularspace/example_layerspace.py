@@ -1,4 +1,4 @@
-"""Runnable CPU example for LayerSpace + presets (+ optional ClusterTracker).
+"""Runnable CPU example for LayerSpace + presets.
 
 Demonstrates:
 1. Listing and loading a preset into `LayerSpaceConfig`.

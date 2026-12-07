@@ -95,7 +95,6 @@
 
 | ID | Location | Issue |
 | :--- | :--- | :--- |
-| B5 | `modularspace/custertracker.py:77-82,239` | Matching uses raw overlap counts (no recall/IoU normalisation); merge positions weighted by `old.sizes`. Design choice to confirm. |
 | D2 | `tasks/atlas_discoverer.py:545-556` | `discover*` runs a second forward pass (`_collect_mean_unit_energy`) after `fit_atlas`; collect energy in the fit pass when the loader is the same. |
 | D4 | `modularcluster/modularcluster_kmeans.py:174` | Extra `kmeans.assign(x_np)` after `train`. |
 | E3 | `pyproject.toml:42` | `faiss-cpu` only: add a `gpu` extra or document. |

@@ -1,40 +1,39 @@
 from .atlas_map import ATLAS_MAP_FORMAT, AtlasMap, LayerMap
-from .config import LayerSpaceConfig
-from .custertracker import (
-    ClusterEvent,
+from .cluster_identity import (
     ClusterIdentityTracker,
-    ClusterState,
-    ClusterTracker,
+    ClusterMatch,
+    ClusterTransition,
+    match_clusters,
+    overlap_matrix,
 )
+from .config import LayerSpaceConfig
 from .early_stopping import LayerStopDecision, SpaceEarlyStopConfig, SpaceEarlyStopper
 from .layerspace import LayerSpace
+from .modelspace import (
+    ModelSpace,
+    ModelSpaceConfig,
+    ModelSpacePoints,
+    model_space_step_spec,
+)
 from .presets import PRESETS, get_preset, get_preset_spec, list_presets
 from .space_step import SpaceStep, SpaceStepSpec
-
-_LAZY_EXPORTS = {
-    "ModularOverSpace": ("positronixlab.modularspace.modularoverspace", "ModularOverSpace"),
-}
-
-
-def __getattr__(name: str):
-    if name in _LAZY_EXPORTS:
-        module_path, attr = _LAZY_EXPORTS[name]
-        module = __import__(module_path, fromlist=[attr])
-        return getattr(module, attr)
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 __all__ = [
     "ATLAS_MAP_FORMAT",
     "AtlasMap",
     "LayerMap",
-    "ClusterEvent",
     "ClusterIdentityTracker",
-    "ClusterState",
-    "ClusterTracker",
+    "ClusterMatch",
+    "ClusterTransition",
     "LayerSpace",
     "LayerSpaceConfig",
     "LayerStopDecision",
-    "ModularOverSpace",
+    "ModelSpace",
+    "ModelSpaceConfig",
+    "ModelSpacePoints",
+    "match_clusters",
+    "model_space_step_spec",
+    "overlap_matrix",
     "PRESETS",
     "SpaceEarlyStopConfig",
     "SpaceEarlyStopper",
