@@ -146,3 +146,22 @@ def test_calibration_passes_ablate_norm(monkeypatch: pytest.MonkeyPatch) -> None
 
 def test_cifar10_class_removal_is_registered() -> None:
     assert "csordas:cifar10_class_removal" in DataProviderLoader.list_datasets("csordas")
+
+
+def test_synthetic_images_class_removal_offline() -> None:
+    dp = DataProviderLoader.create(
+        "csordas:class_removal",
+        base_dataset_name="synthetic_images",
+        base_dataset_kwargs={"n_samples": 64, "num_classes": 3, "image_size": 6},
+        batch_size=16,
+    )
+    assert dp.num_classes == 3
+    x, y = next(iter(dp.train_loader()))
+    assert x.shape[1:] == (3, 6, 6)
+    assert {"without_0", "without_1", "without_2"} <= set(dp.list_subtasks())
+    again = DataProviderLoader.create(
+        "csordas:class_removal",
+        base_dataset_name="synthetic_images",
+        base_dataset_kwargs={"n_samples": 64, "num_classes": 3, "image_size": 6},
+    )
+    assert torch.equal(dp.dataset_train[0][0], again.dataset_train[0][0])  # same data in every process

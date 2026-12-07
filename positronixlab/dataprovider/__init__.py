@@ -133,6 +133,10 @@ if TYPE_CHECKING:
         SynevalOddOneOutDataProvider,
         SynevalOddOneOutDataset,
     )
+    from positronixlab.dataprovider.synthetic_images_dataprovider import (
+        SyntheticImagesDataProvider,
+        SyntheticImagesDataset,
+    )
     from positronixlab.dataprovider.tuple_arithmetic_dataprovider import (
         TupleArithmeticDataProvider,
         TupleArithmeticDataset,
@@ -203,6 +207,11 @@ _LAZY_EXPORTS = {
     "HIGGSDataset": ("positronixlab.dataprovider.higgs_dataprovider", "HIGGSDataset"),
     "IrisDataProvider": ("positronixlab.dataprovider.iris_dataprovider", "IrisDataProvider"),
     "IrisDataset": ("positronixlab.dataprovider.iris_dataprovider", "IrisDataset"),
+    "SyntheticImagesDataProvider": (
+        "positronixlab.dataprovider.synthetic_images_dataprovider",
+        "SyntheticImagesDataProvider",
+    ),
+    "SyntheticImagesDataset": ("positronixlab.dataprovider.synthetic_images_dataprovider", "SyntheticImagesDataset"),
     "CSORDAS_DM_MATH_PAPER_TASKS": ("positronixlab.dataprovider.math_dataprovider", "CSORDAS_DM_MATH_PAPER_TASKS"),
     "DM_MATH_EXTRAPOLATE_MAP": ("positronixlab.dataprovider.math_dataprovider", "DM_MATH_EXTRAPOLATE_MAP"),
     "DM_MATH_TASKS": ("positronixlab.dataprovider.math_dataprovider", "DM_MATH_TASKS"),

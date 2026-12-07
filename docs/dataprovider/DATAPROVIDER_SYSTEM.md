@@ -132,6 +132,7 @@ All 16 concrete providers and their dataset classes are lazily exported from `po
 | `'fashion_mnist'`, `'fmnist'` | `FashionMnistDataProvider` | `(1, 28, 28)` | 10 | `(0.7, 0.3)` + test | `torchvision.datasets.FashionMNIST` |
 | `'cifar10'` | `CIFAR10DataProvider` | `(3, 32, 32)` | 10 | `(0.7, 0.3)` + test | `torchvision.datasets.CIFAR10` |
 | `'cifar100'` | `CIFAR100DataProvider` | `(3, 32, 32)` | 100 | `(0.7, 0.3)` + test | `torchvision.datasets.CIFAR100` |
+| `'synthetic_images'` | `SyntheticImagesDataProvider` | `(channels, image_size, image_size)` (default `(3, 8, 8)`) | `num_classes` (4) | default | none: class prototype + Gaussian noise, fixed by `data_seed` (offline conv smoke tests; wrap in `csordas:class_removal`) |
 | `'permuted_mnist'`, `'csordas:permuted_mnist'` | `PermutedMnistDataProvider` | `(1, 28, 28)` | 10 | `(0.7, 0.3)` + test | Permuted MNIST (pixel permutations) |
 | `'class_removal'`, `'csordas:class_removal'` | `ClassRemovalDataProvider` | Wraps base | Base | Wraps base | Compositional wrapper (`from_provider()`) removing/isolating classes |
 | `'covertype'` | `CovertypeDataProvider` | `(54,)` | 7 | `(0.7, 0.15, 0.15)` | `sklearn.datasets.fetch_covtype` |
