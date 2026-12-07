@@ -43,6 +43,13 @@ with MaskApplier(model, add_mask, mode="zero_ablate"):
     ablated_acc = default_eval_accuracy(model, dp.get_subtask("add").test_loader())
 ```
 
+On CNNs with BatchNorm, weight-only masks leave the BN shift on removed channels. To silence them too (opt-in, not the SOTA protocol):
+
+```python
+with MaskApplier(model, add_mask, mode="zero_ablate", ablate_norm=True):
+    ablated_acc = default_eval_accuracy(model, dp.get_subtask("add").test_loader())
+```
+
 ### Decoupled Attribution & Sparsity Sweeps
 
 Fit the atlas once, then sweep `top_cluster_fraction` cheaply without re-fitting:
