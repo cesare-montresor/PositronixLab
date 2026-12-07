@@ -83,29 +83,40 @@ def _missing_setup(client: Client) -> str:
     return ""
 
 
-def _set_bo_optimizer_kwargs(client: Client, optimizer_kwargs: Mapping[str, Any]) -> None:
-    """Pass BoTorch optimizer options (``num_restarts``, ``raw_samples``, ...) to every
-    model-based node of the client's generation strategy, then persist the strategy.
+def _apply_bo_settings(
+    client: Client,
+    *,
+    device: str | None,
+    optimizer_kwargs: Mapping[str, Any] | None,
+    fit_tracking_metrics: bool,
+) -> None:
+    """Set how the client's BO (model-based) nodes fit and pick candidates, in place.
 
-    Ax 1.x ``configure_generation_strategy`` exposes no such option; the generator specs
-    accept them as ``model_gen_options["optimizer_kwargs"]``.
+    Applied to the live generation strategy on every start, a resumed one included: Ax builds
+    a fresh model from these settings at each BO step, and the strategy (its current node and
+    history) is kept. ``device``/``optimizer_kwargs`` ``None`` keep the stored values.
+    ``fit_tracking_metrics=False`` skips the surrogate models of tracking metrics, which Ax
+    fits by default but never uses to pick a candidate.
     """
+    import torch
+
     gs = client._generation_strategy_or_choose()
-    found = False
-    for node in gs._nodes:
-        for spec in node.generator_specs:
-            if "surrogate_spec" not in spec.generator_kwargs:  # Sobol / center nodes
-                continue
+    bo_specs = [s for n in gs._nodes for s in n.generator_specs if "surrogate_spec" in s.generator_kwargs]
+    if not bo_specs:
+        if optimizer_kwargs or device is not None:
+            raise ValueError("BO settings given, but the generation strategy has no BO node")
+        return
+    for spec in bo_specs:
+        spec.generator_kwargs["fit_tracking_metrics"] = bool(fit_tracking_metrics)
+        if device is not None:
+            spec.generator_kwargs["torch_device"] = torch.device(device)
+        if optimizer_kwargs:
             gen_options = dict(spec.generator_gen_kwargs.get("model_gen_options") or {})
             gen_options["optimizer_kwargs"] = {
                 **dict(gen_options.get("optimizer_kwargs") or {}),
                 **dict(optimizer_kwargs),
             }
             spec.generator_gen_kwargs["model_gen_options"] = gen_options
-            found = True
-    if not found:
-        raise ValueError("bo_optimizer_kwargs given, but the generation strategy has no BO node")
-    client.set_generation_strategy(generation_strategy=gs)
 
 
 _AX_DEPENDENTS_DECODING_FIXED = False
@@ -216,6 +227,7 @@ class Experiment(Generic[TConfig]):
         max_consecutive_failures: int | None = 10,
         bo_device: str | None = None,
         bo_optimizer_kwargs: Mapping[str, Any] | None = None,
+        bo_fit_tracking_metrics: bool = False,
     ):
         if trial_pipeline_cls is None and eval_fn is None:
             raise ValueError("Provide either `trial_pipeline_cls` or `eval_fn`.")
@@ -238,11 +250,13 @@ class Experiment(Generic[TConfig]):
         self.initialization_budget = initialization_budget
         self.initialize_with_center = initialize_with_center
         # BO candidate generation (main process): torch device for the surrogate fit and the
-        # acquisition optimisation, and BoTorch optimizer options (e.g. num_restarts,
-        # raw_samples; Ax defaults 20 / 1024). Both apply when the generation strategy is
-        # created; a resumed experiment keeps the strategy stored in ax.db.
+        # acquisition optimisation, BoTorch optimizer options (e.g. num_restarts, raw_samples;
+        # Ax defaults 20 / 1024), and whether tracking metrics get a surrogate (Ax default
+        # True; they never steer the search, and their fits dominated the BO step). Applied
+        # on every start, a resumed experiment included (``_apply_bo_settings``).
         self.bo_device = bo_device
         self.bo_optimizer_kwargs = dict(bo_optimizer_kwargs) if bo_optimizer_kwargs else None
+        self.bo_fit_tracking_metrics = bool(bo_fit_tracking_metrics)
 
         self.parallel_init = max(1, int(parallel_init))
         self.parallel_bo = max(1, int(parallel_bo))
@@ -297,6 +311,7 @@ class Experiment(Generic[TConfig]):
                 self._set_aside_unloadable_db(exc)
             if loaded_client is not None:
                 self._reconcile_interrupted_trials(loaded_client)
+                self._apply_bo_settings(loaded_client)
                 return loaded_client
 
         client = Client(storage_config=self.storage_config, random_seed=self.random_seed)
@@ -324,9 +339,16 @@ class Experiment(Generic[TConfig]):
             allow_exceeding_initialization_budget=(self.parallel_init > 1),
             torch_device=self.bo_device,
         )
-        if self.bo_optimizer_kwargs:
-            _set_bo_optimizer_kwargs(client, self.bo_optimizer_kwargs)
+        self._apply_bo_settings(client)
         return client
+
+    def _apply_bo_settings(self, client: Client) -> None:
+        _apply_bo_settings(
+            client,
+            device=self.bo_device,
+            optimizer_kwargs=self.bo_optimizer_kwargs,
+            fit_tracking_metrics=self.bo_fit_tracking_metrics,
+        )
 
     def _set_aside_unloadable_db(self, exc: Exception) -> None:
         """Handle an ``ax.db`` that exists but cannot be resumed.
@@ -398,6 +420,7 @@ class Experiment(Generic[TConfig]):
             "parallel_bo": self.parallel_bo,
             "bo_device": self.bo_device,
             "bo_optimizer_kwargs": self.bo_optimizer_kwargs,
+            "bo_fit_tracking_metrics": self.bo_fit_tracking_metrics,
             "config_cls": f"{self.config_cls.__module__}.{self.config_cls.__qualname__}",
             "db_path": self.db_path,
         }

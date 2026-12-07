@@ -847,7 +847,7 @@ def test_experiment_unloadable_db_with_finished_trials_raises(tmp_path):
     assert (tmp_path / "half_done" / "ax.db").exists()
 
 
-def test_experiment_bo_optimizer_kwargs_reach_botorch_and_persist(tmp_path, monkeypatch):
+def test_experiment_bo_settings_reach_botorch_also_on_resume(tmp_path, monkeypatch):
     from ax.generators.torch.botorch_modular import acquisition as ax_acq
 
     seen: list[dict[str, Any]] = []
@@ -862,33 +862,45 @@ def test_experiment_bo_optimizer_kwargs_reach_botorch_and_persist(tmp_path, monk
 
     tpl = _lr_template()
     tpl.add_choice("model_type", ["fc", "cnn"], "str", is_ordered=False)
-    opt = {"num_restarts": 2, "raw_samples": 16}
 
-    def make() -> Experiment:
+    def eval_fn(cfg: ComposedTrialConfig) -> TrialResult:
+        res = _lr_eval(cfg)
+        return TrialResult(status="completed", metrics={**res.metrics, "duration": 1.0 + cfg.learning_rate})
+
+    def make(**bo: Any) -> Experiment:
         return Experiment(
             name="bo_opts",
             template=tpl,
             objective="val_acc",
-            eval_fn=_lr_eval,
+            eval_fn=eval_fn,
             config_cls=ComposedTrialConfig,
+            tracking_metrics=["duration"],
             output_dir=str(tmp_path),
             initialization_budget=3,
             random_seed=0,
-            bo_device="cpu",
-            bo_optimizer_kwargs=opt,
+            **bo,
         )
 
-    exp = make()
-    exp.run(n_trials=4)
-    assert seen, "no BoTorch optimizer call recorded"
-    assert all(k["num_restarts"] == 2 and k["raw_samples"] == 16 for k in seen)
+    def bo_specs(exp: Experiment) -> list[Any]:
+        gs = exp.client._generation_strategy_or_choose()
+        return [s for n in gs._nodes for s in n.generator_specs if "surrogate_spec" in s.generator_kwargs]
 
-    # The options live in the stored generation strategy, so a resumed run keeps them.
-    resumed = make()
-    gs = resumed.client._generation_strategy_or_choose()
-    bo_specs = [s for n in gs._nodes for s in n.generator_specs if "surrogate_spec" in s.generator_kwargs]
-    assert bo_specs
-    assert all(s.generator_gen_kwargs["model_gen_options"]["optimizer_kwargs"] == opt for s in bo_specs)
+    exp = make(bo_device="cpu", bo_optimizer_kwargs={"num_restarts": 2, "raw_samples": 16})
+    exp.run(n_trials=4)
+    assert seen and all(k["num_restarts"] == 2 and k["raw_samples"] == 16 for k in seen)
+    # Tracking metrics get no surrogate by default: the fitted model covers the objective only.
+    (spec,) = bo_specs(exp)
+    assert spec.generator_kwargs["fit_tracking_metrics"] is False
+    assert spec._fitted_adapter is not None and spec._fitted_adapter.outcomes == ["val_acc"]
+
+    # A resumed experiment takes the settings given now, not the ones it was created with.
+    seen.clear()
+    resumed = make(bo_optimizer_kwargs={"num_restarts": 3, "raw_samples": 24}, bo_fit_tracking_metrics=True)
+    (spec,) = bo_specs(resumed)
+    assert spec.generator_kwargs["fit_tracking_metrics"] is True
+    resumed.run(n_trials=5)
+    assert seen and all(k["num_restarts"] == 3 and k["raw_samples"] == 24 for k in seen)
+    assert sorted(spec._fitted_adapter.outcomes) == ["duration", "val_acc"]
 
 
 def test_experiment_resumes_bool_choice_with_dependents(tmp_path):
