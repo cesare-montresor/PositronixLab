@@ -24,12 +24,12 @@ try:
         from ax.core.trial_status import TrialStatus
 except ImportError as exc:
     raise ImportError(
-        "positronixlab.nas.Experiment requires `ax-platform>=1.3`. "
-        "Install with: pip install 'positronixlab[nas]'"
+        "positronixlab.hpo.Experiment requires `ax-platform>=1.3`. "
+        "Install with: pip install 'positronixlab[hpo]'"
     ) from exc
 
-from positronixlab.nas.trial_config import TrialConfig
-from positronixlab.nas.trial_pipeline import (
+from positronixlab.hpo.trial_config import TrialConfig
+from positronixlab.hpo.trial_pipeline import (
     MetricValue,
     TrialPipeline,
     TrialResult,
@@ -97,7 +97,7 @@ def _ensure_sqlite_db(url: str) -> None:
 
 class Experiment(Generic[TConfig]):
     """
-    Lightweight, SQLite-backed Ax 1.3 experiment runner for NAS and HPO.
+    Lightweight, SQLite-backed Ax 1.3 experiment runner for hyperparameter optimization (incl. architecture search).
 
     Folder layout (`<output_dir>/<name>/`):
     ```

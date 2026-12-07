@@ -56,7 +56,7 @@ ui = [
     "flask",
     "werkzeug",
 ]
-nas = [
+hpo = [
     "ax-platform>=1.3",
     "tabulate",  # Ax prints experiment/data summaries with DataFrame.to_markdown()
     "sqlalchemy",  # Ax uses SQLAlchemy to store experiment data
@@ -78,7 +78,7 @@ dev = [
     "pyright",
 ]
 all = [
-    "positronixlab[ui,nas,umap,baselines]",
+    "positronixlab[ui,hpo,umap,baselines]",
 ]
 
 [project.urls]
@@ -121,7 +121,7 @@ ignore = [
 
 [tool.ruff.lint.per-file-ignores]
 "positronixlab/dataprovider/__init__.py" = ["F401"]
-"positronixlab/nas/__init__.py" = ["F401"]
+"positronixlab/hpo/__init__.py" = ["F401"]
 "positronixlab/baselines/lepori/_cvr_gen/**" = ["F403", "F405"]
 
 [tool.ruff.format]

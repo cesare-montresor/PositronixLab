@@ -1,11 +1,11 @@
 """
-Minimal runnable example of `positronixlab.nas` (`TrialConfig`, `TemplateBase`, `Experiment`).
+Minimal runnable example of `positronixlab.hpo` (`TrialConfig`, `TemplateBase`, `Experiment`).
 
-Runs a fast, self-contained multi-objective NAS dry-run in a temporary directory
+Runs a fast, self-contained multi-objective HPO dry-run in a temporary directory
 using a lightweight mock `eval_fn` (no GPU or dataset download required).
 
 Run:
-    .venv/bin/python examples/nas/example_nas_trial.py
+    .venv/bin/python examples/hpo/example_hpo_trial.py
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ import os
 import tempfile
 from dataclasses import dataclass
 
-from positronixlab.nas import Experiment, TrialConfig, TrialResult
+from positronixlab.hpo import Experiment, TrialConfig, TrialResult
 from positronixlab.template import TemplateBase
 
 

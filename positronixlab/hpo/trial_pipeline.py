@@ -6,7 +6,7 @@ from abc import abstractmethod
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
-from positronixlab.nas.trial_config import TrialConfig
+from positronixlab.hpo.trial_config import TrialConfig
 from positronixlab.pipeline.pipeline import Pipeline
 from positronixlab.pipeline.pipeline_options import PipelineOptions
 from positronixlab.utils.telemetry import ResourceMonitor
@@ -34,7 +34,7 @@ def is_oom_error(message: str) -> bool:
 @dataclass
 class TrialResult:
     """
-    Standardized outcome of executing a single NAS/HPO trial.
+    Standardized outcome of executing a single HPO trial.
 
     - `status`: `"completed"`, `"oom"`, `"timeout"`, or `"error"`.
     - `metrics`: Raw Ax metrics (`float` or `(mean, sem)`). Never pre-negated.
@@ -68,7 +68,7 @@ class TrialResult:
 
 class TrialPipeline(Pipeline):
     """
-    Standardized `parallelazy`-backed pipeline for Ax NAS/HPO trials.
+    Standardized `parallelazy`-backed pipeline for Ax HPO trials.
 
     Owns trial-specific concerns on top of generic `Pipeline`:
     - Binds `ManagerOptions.work_dir` to `config.trial_dir` (so `parallelazy`

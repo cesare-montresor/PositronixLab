@@ -17,7 +17,7 @@ It builds a decoupled, vector-space **"brain atlas"** of a model's computation u
 * **Adaptive Clustering & Identity Tracking (`modularcluster`, `modularspace`)** — FAISS-backed adaptive K-Means, streaming clustering, and persistent cluster identity tracking (`ClusterIdentityTracker`, `StreamingClusterTracker`) across training epochs.
 * **Unified Subnetwork Evaluation Contract (`tasks`)** — Canonical `SubnetworkMask`, non-destructive `MaskApplier` (`retain`, `zero_ablate`, `random_ablate`, `randomly_sampled`, `complement_sampled` ablation modes), `AtlasDiscoverer`, and `ModularityBenchmark` for apples-to-apples comparisons.
 * **SOTA Baselines Included (`baselines`)** — Unified `ModelLoader`, `DataProviderLoader`, and discoverers for **Csordás et al.** (Gumbel-Sigmoid weight masking, Add/Mul, Tuple Arithmetic, Permuted MNIST), **Lepori et al.** (CVR / SynEval odd-one-out), and **NeuroSurgeon** (continuous sparsification, hard concrete, magnitude pruning).
-* **Multi-Objective NAS & Live Visualization (`nas`, `modularui`, `stats`)** — Ax 1.3+ multi-objective experiment orchestration, streaming UMAP/EMA reducers, and a thread-safe Dash/Plotly/Cytoscape dashboard.
+* **Multi-Objective HPO & Live Visualization (`hpo`, `modularui`, `stats`)** — Ax 1.3+ multi-objective experiment orchestration, streaming UMAP/EMA reducers, and a thread-safe Dash/Plotly/Cytoscape dashboard.
 
 ---
 
@@ -36,7 +36,7 @@ PositronixLab keeps its core lightweight and exposes optional capabilities as ex
 | Extra | Command | Includes |
 | :--- | :--- | :--- |
 | **UI Dashboard** | `pip install "positronixlab[ui]"` | Dash, Plotly, Bootstrap components, Cytoscape |
-| **NAS** | `pip install "positronixlab[nas]"` | Ax 1.3+ multi-objective optimization (`ax-platform`) |
+| **NAS** | `pip install "positronixlab[hpo]"` | Ax 1.3+ multi-objective optimization (`ax-platform`) |
 | **UMAP** | `pip install "positronixlab[umap]"` | `umap-learn` (CPU manifold projection; `cuML` auto-detected if installed) |
 | **SOTA Baselines** | `pip install "positronixlab[baselines]"` | `NeuroSurgeon`, `transformers`, `opencv-python-headless`, `pillow` |
 | **Everything** | `pip install "positronixlab[all]"` | All runtime extras above |
@@ -131,7 +131,7 @@ See [examples/tasks/example_atlas_vs_sota.py](https://github.com/cesare-montreso
 | `positronixlab.deeplearning` | Training and evaluation loops (`DeeplearningTrain`, `DeeplearningEval`, `EarlyStopping`) |
 | `positronixlab.metamodel` | `MetaModel`, `MetaModelConfig`, `MetaCriterion`, and `MetaTransform` |
 | `positronixlab.pipeline` | `BaseConfig` (composable YAML/JSON dataclass configs) and `parallelazy`-backed `Pipeline` |
-| `positronixlab.nas` | Ax 1.3+ `Experiment`, `TrialConfig`, and `TrialPipeline` |
+| `positronixlab.hpo` | Ax 1.3+ `Experiment`, `TrialConfig`, and `TrialPipeline` |
 | `positronixlab.template` | Experiment templates (`TemplateBase`, `TemplateVariant`, `TemplateFactory`, `TemplateAtlasV2`, SOTA templates) |
 | `positronixlab.stats` | Streaming `Reducer`s (`Last`, `Ema`, `Mean`, `Window`, `Displacement`), `DisplacementFilter`, `UmapProcessor`/`OverallProcessor`, `Stream`, and paired statistics (`mean_std_ci95`, `paired_ttest_p`, `paired_cohens_d`, `pearson_r`) |
 | `positronixlab.modularui` | Thread-safe Dash/Plotly/Cytoscape live visualization components and layouts |

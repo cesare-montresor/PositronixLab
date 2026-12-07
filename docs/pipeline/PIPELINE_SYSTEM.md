@@ -83,7 +83,7 @@ classDiagram
 | `positronixlab/pipeline/config.py` | `BaseConfig` | Framework-independent dataclass base used by all composable domain config mixins (`DataConfig`, `TrainConfig`, `MetaModelConfig`, `LayerSpaceConfig`, `PipelineConfig`). |
 | `positronixlab/pipeline/pipeline_config.py` | `PipelineConfig` (eager); `PipelineOptions` (lazy) | Minimal `parallelazy`-free `PipelineConfig` base (`seed`, `device`), with a PEP 562 lazy re-export of `PipelineOptions` (guarded by `TYPE_CHECKING`). |
 | `positronixlab/pipeline/pipeline_options.py` | `PipelineOptions` | `parallelazy.plugin_data.ManagerOptions` subclass for runtime execution controls. |
-| `positronixlab/pipeline/pipeline.py` | `Pipeline` | Generic ABC wrapping `parallelazy.PluginManager`. Subclassed by `positronixlab.nas.trial_pipeline.TrialPipeline` and concrete pipelines in `AtlasCompose`. |
+| `positronixlab/pipeline/pipeline.py` | `Pipeline` | Generic ABC wrapping `parallelazy.PluginManager`. Subclassed by `positronixlab.hpo.trial_pipeline.TrialPipeline` and concrete pipelines in `AtlasCompose`. |
 | `positronixlab/pipeline/pipeline_config_v1.py` | `PipelineConfigV1` (not exported) | Legacy flat config kept only so the retired `ModularSpace` / `AtlasCheck` stay runnable. |
 
 ---

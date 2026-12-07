@@ -12,7 +12,7 @@ from positronixlab.dataprovider import DataConfig
 from positronixlab.deeplearning import TrainConfig
 from positronixlab.metamodel import MetaModelConfig
 from positronixlab.modularspace import LayerSpaceConfig
-from positronixlab.nas import (
+from positronixlab.hpo import (
     Experiment,
     TrialConfig,
     TrialPipeline,
@@ -787,7 +787,7 @@ def _half_configured_db(tmp_path, name: str, tpl: TemplateBase) -> None:
     from ax.api.client import Client
     from ax.api.configs import StorageConfig
 
-    from positronixlab.nas.experiment import _ensure_sqlite_db
+    from positronixlab.hpo.experiment import _ensure_sqlite_db
 
     exp_dir = tmp_path / name
     exp_dir.mkdir(parents=True)

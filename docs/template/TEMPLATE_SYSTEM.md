@@ -84,9 +84,9 @@ TemplateBase
 
 ---
 
-## Integration with `nas` and `pipeline`
+## Integration with `hpo` and `pipeline`
 
-In the refactored `positronixlab/nas` workflow:
+In the refactored `positronixlab/hpo` workflow:
 
 1. `Experiment.__init__(name, template, objective, ...)` passes `template.to_parameter_configs()` and `template.get_constraints()` directly to Ax 1.3 `Client.configure_experiment(...)`.
 2. For each generated trial, `TrialConfig.from_trial(params=ax_params, fixed=template.get_fixed(), ...)` merges `template.fixed` with Ax-sampled `params` (Ax parameters take precedence) into a typed `TrialConfig` subclass (composed from `MetaModelConfig`, `LayerSpaceConfig`, `TrainConfig`, `DataConfig`).
@@ -121,7 +121,7 @@ positronixlab/template/
 
 ## Dependencies
 
-- `ax-platform` (`>=1.3`, specifically `ax.api.configs`; install via `pip install 'positronixlab[nas]'`)
+- `ax-platform` (`>=1.3`, specifically `ax.api.configs`; install via `pip install 'positronixlab[hpo]'`)
 - `PyYAML` (`yaml`)
 - Python standard library (`copy`, `enum`, `os`, `typing`)
 

@@ -1478,7 +1478,7 @@ def suggest_nas_priors(complexity: DatasetComplexity) -> dict[str, Any]:
     """Translate a :class:`DatasetComplexity` profile into soft NAS search-space priors.
 
     Returns framework-agnostic bounds and center points suitable for seeding
-    ``TemplateBase`` or ``nas.Experiment`` (Ax) search spaces (``MetaModelV2`` is a
+    ``TemplateBase`` or ``hpo.Experiment`` (Ax) search spaces (``MetaModelV2`` is a
     proposed future consumer, not yet implemented).
     """
     # 1. Recommended architecture families

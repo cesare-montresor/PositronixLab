@@ -21,7 +21,7 @@ try:
 except ImportError as exc:
     raise ImportError(
         "positronixlab.template requires `ax-platform>=1.3`. "
-        "Install with: pip install 'positronixlab[nas]'"
+        "Install with: pip install 'positronixlab[hpo]'"
     ) from exc
 
 

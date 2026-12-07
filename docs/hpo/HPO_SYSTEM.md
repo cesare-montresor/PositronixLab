@@ -1,4 +1,4 @@
-# PositronixLab NAS System
+# PositronixLab HPO System
 
 SQLite-backed Neural Architecture Search (NAS) and Hyperparameter Optimization (HPO) layer built on **Ax 1.3+** (`ax.api.client.Client`), `TemplateBase`, and `parallelazy`-backed `TrialPipeline`.
 
@@ -35,12 +35,12 @@ TemplateBase (search space + fixed constants + constraints)
 
 | File | Contents |
 | :--- | :--- |
-| `positronixlab/nas/__init__.py` | PEP 562 lazy `__getattr__` re-exports (`Experiment`, `MetricValue`, `TrialConfig`, `TrialPipeline`, `TrialResult`, `is_oom_error`) so importing `TrialConfig`/`TrialPipeline` avoids eagerly importing Ax/BoTorch |
-| `positronixlab/nas/trial_config.py` | `TrialConfig(PipelineConfig)` and `from_trial(...)` factory |
-| `positronixlab/nas/trial_pipeline.py` | `TrialPipeline(Pipeline)`, `TrialResult`, `MetricValue`, `is_oom_error` |
-| `positronixlab/nas/experiment.py` | `Experiment[TConfig]` orchestration loop, SQLite resume, warm-start, exports (raises actionable `ImportError` with `pip install 'positronixlab[nas]'` if `ax-platform>=1.3` is missing) |
-| `docs/nas/ax_best_practices.md` | Ax 1.3 guardrails and capability decision tree |
-| `docs/nas/ax_reference_guide.md` | Detailed Ax 1.3 API reference (`§1`–`§12`) |
+| `positronixlab/hpo/__init__.py` | PEP 562 lazy `__getattr__` re-exports (`Experiment`, `MetricValue`, `TrialConfig`, `TrialPipeline`, `TrialResult`, `is_oom_error`) so importing `TrialConfig`/`TrialPipeline` avoids eagerly importing Ax/BoTorch |
+| `positronixlab/hpo/trial_config.py` | `TrialConfig(PipelineConfig)` and `from_trial(...)` factory |
+| `positronixlab/hpo/trial_pipeline.py` | `TrialPipeline(Pipeline)`, `TrialResult`, `MetricValue`, `is_oom_error` |
+| `positronixlab/hpo/experiment.py` | `Experiment[TConfig]` orchestration loop, SQLite resume, warm-start, exports (raises actionable `ImportError` with `pip install 'positronixlab[hpo]'` if `ax-platform>=1.3` is missing) |
+| `docs/hpo/ax_best_practices.md` | Ax 1.3 guardrails and capability decision tree |
+| `docs/hpo/ax_reference_guide.md` | Detailed Ax 1.3 API reference (`§1`–`§12`) |
 
 ## On-Disk Experiment Layout
 
@@ -169,6 +169,6 @@ Key methods:
 
 ## Known Constraints & Caveats
 
-- **Optional dependency**: `Experiment` requires `ax-platform>=1.3` (`pip install 'positronixlab[nas]'`). Because `positronixlab.nas` uses PEP 562 lazy exports, `TrialConfig` and `TrialPipeline` can be imported without Ax installed.
+- **Optional dependency**: `Experiment` requires `ax-platform>=1.3` (`pip install 'positronixlab[hpo]'`). Because `positronixlab.hpo` uses PEP 562 lazy exports, `TrialConfig` and `TrialPipeline` can be imported without Ax installed.
 - **SQLAlchemy global singleton**: Ax binds `SESSION_FACTORY` process-globally. Avoid interleaving writes across two live `Experiment` objects pointing to different SQLite files in the same process.
-- See [`reports/open/nas_analysis.md`](file:///home/cesare/Projects/PositronixLab/reports/open/nas_analysis.md) for historical audit notes.
+- See [`reports/open/hpo_analysis.md`](file:///home/cesare/Projects/PositronixLab/reports/open/hpo_analysis.md) for historical audit notes.

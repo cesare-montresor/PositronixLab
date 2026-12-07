@@ -1,8 +1,8 @@
 # Dataset Complexity Profiling for DataProvider & NAS Guidance
 
 > **Status:** Implemented (`positronixlab/dataprovider/complexity.py`, `tests/dataprovider/test_complexity.py`) — open for NAS integration & future expansion  
-> **Target Modules:** `positronixlab/dataprovider/` (implemented), `positronixlab/nas/` & `positronixlab/template/` (future search-space integration)  
-> **Related Docs:** [`DATAPROVIDER_SYSTEM.md`](DATAPROVIDER_SYSTEM.md), [`DATAPROVIDER_USAGE.md`](DATAPROVIDER_USAGE.md), [`NAS_SYSTEM.md`](../nas/NAS_SYSTEM.md) (`MetaModelV2` references below are proposed future work; no such module exists yet)
+> **Target Modules:** `positronixlab/dataprovider/` (implemented), `positronixlab/hpo/` & `positronixlab/template/` (future search-space integration)  
+> **Related Docs:** [`DATAPROVIDER_SYSTEM.md`](DATAPROVIDER_SYSTEM.md), [`DATAPROVIDER_USAGE.md`](DATAPROVIDER_USAGE.md), [`HPO_SYSTEM.md`](../hpo/HPO_SYSTEM.md) (`MetaModelV2` references below are proposed future work; no such module exists yet)
 
 ---
 
@@ -193,21 +193,21 @@ class DatasetComplexity:
 
 ---
 
-## 6. Integration with NAS (`positronixlab/nas/` & `TemplateBase`)
+## 6. Integration with NAS (`positronixlab/hpo/` & `TemplateBase`)
 
 A key design principle is **soft priors over hard cutoffs**: heuristics should *guide* search-space bounds and initial exploration without trapping Bayesian Optimization if a dataset behaves unusually.
 
 ### Three Progressive Integration Levels
 
 1. **Level 1 — Logging & Telemetry (Zero Risk):**
-   *(Planned — not implemented: `nas/experiment.py:_save_experiment_metadata` does not record complexity yet.)* Compute `provider.complexity()` once at `Experiment` startup and persist `dataset_complexity` into `experiment.yaml`. Over time, every NAS run automatically builds an empirical table of `(DatasetComplexity → Best Architecture & Metrics)`.
+   *(Planned — not implemented: `hpo/experiment.py:_save_experiment_metadata` does not record complexity yet.)* Compute `provider.complexity()` once at `Experiment` startup and persist `dataset_complexity` into `experiment.yaml`. Over time, every HPO run automatically builds an empirical table of `(DatasetComplexity → Best Architecture & Metrics)`.
 2. **Level 2 — Search-Space Priors & Warm-Starting:**
    Provide a pure-Python heuristic mapper `suggest_nas_priors(complexity: DatasetComplexity) -> dict[str, Any]` (implemented in `complexity.py`; not yet wired into NAS) that `TemplateBase` (or a future `MetaModelV2` search-space projector) can consume to:
    - Anchor `hidden_dim` bounds around `effective_rank`, `pca_dim_95`, and `num_classes`.
    - Set minimum `num_layers` floor from `nonlinearity_gap` and `representation_gap`.
    - Toggle / prioritize architectural families (`conv` vs. `mlp`) using `spatial_autocorr`.
    - Scale `dropout` / `weight_decay` ranges using `knn_disagreement` and `sample_to_complexity`.
-   - Seed Ax's initial trial center (`initialize_with_center=True` in [`experiment.py`](../../positronixlab/nas/experiment.py)).
+   - Seed Ax's initial trial center (`initialize_with_center=True` in [`experiment.py`](../../positronixlab/hpo/experiment.py)).
 3. **Level 3 — Empirical Meta-Predictor (Long-Term):**
    Once enough `(complexity_profile, best_trial_config)` records exist across benchmarks, replace hand-tuned heuristic formulas with a lightweight meta-model (e.g., ridge/GP over complexity vectors) that predicts promising initial configurations for unseen datasets.
 
@@ -257,7 +257,7 @@ A companion `TaskAdapter` dispatches Axes 2 & 3 across all `MetaModelV2` trainin
 
 ### 7.3 Boundary Preservation
 
-To respect `MetaModelV2`'s strict standalone packaging boundary, **`MetaModelV2` does not import `dataprovider.complexity`**. Instead, `positronixlab/dataprovider` (or `positronixlab/nas`) translates `DatasetComplexity` into soft priors over `MetaModelV2`'s framework-agnostic `SearchSpace` descriptors (family choices, stem type, depth/width bounds, positional encoding, latent dimension, and regularization ranges).
+To respect `MetaModelV2`'s strict standalone packaging boundary, **`MetaModelV2` does not import `dataprovider.complexity`**. Instead, `positronixlab/dataprovider` (or `positronixlab/hpo`) translates `DatasetComplexity` into soft priors over `MetaModelV2`'s framework-agnostic `SearchSpace` descriptors (family choices, stem type, depth/width bounds, positional encoding, latent dimension, and regularization ranges).
 
 ---
 

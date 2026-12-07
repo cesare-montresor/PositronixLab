@@ -1,6 +1,6 @@
-# NAS Usage Guide
+# HPO Usage Guide
 
-Practical guide to running Hyperparameter Optimization (HPO) and Neural Architecture Search (NAS) experiments with `positronixlab.nas`.
+Practical guide to running Hyperparameter Optimization (HPO) and Neural Architecture Search (NAS) experiments with `positronixlab.hpo`.
 
 ## 1. Compose a Typed `TrialConfig`
 
@@ -12,7 +12,7 @@ from positronixlab.dataprovider import DataConfig
 from positronixlab.deeplearning import TrainConfig
 from positronixlab.metamodel import MetaModelConfig
 from positronixlab.modularspace import LayerSpaceConfig
-from positronixlab.nas import TrialConfig
+from positronixlab.hpo import TrialConfig
 
 
 @dataclass
@@ -47,7 +47,7 @@ tpl.add_fixed("train_epochs", 50)
 For unit tests, dry runs, or simple in-process training functions, pass `eval_fn`:
 
 ```python
-from positronixlab.nas import Experiment, TrialResult
+from positronixlab.hpo import Experiment, TrialResult
 
 
 def evaluate(cfg: AtlasTrialConfig) -> TrialResult:
@@ -84,7 +84,7 @@ Subclass `TrialPipeline` to launch multi-process `parallelazy` plugins for each 
 
 ```python
 from typing import Any, Dict
-from positronixlab.nas import Experiment, MetricValue, TrialPipeline
+from positronixlab.hpo import Experiment, MetricValue, TrialPipeline
 from positronixlab.pipeline import PipelineOptions
 
 
@@ -166,5 +166,5 @@ new_exp.run(n_trials=attached + 10)
 ## 8. Running the Example
 
 ```bash
-.venv/bin/python examples/nas/example_nas_trial.py
+.venv/bin/python examples/hpo/example_hpo_trial.py
 ```

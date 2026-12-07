@@ -42,10 +42,10 @@ Unified contract for discovering, applying, and benchmarking functional subnetwo
 
 ## Experiments, Orchestration & Visualization
 
-### `pipeline`, `template`, & `nas`
+### `pipeline`, `template`, & `hpo`
 - `pipeline`: `BaseConfig` (composable YAML/JSON dataclass configs), `PipelineConfig`/`V1`/`V2`, `PipelineOptions`, and `parallelazy`-backed `Pipeline` ABC.
 - `template`: `TemplateBase`, `TemplateVariant`, `TemplateFactory`, dataset templates, `TemplateAtlasV2`, and SOTA templates (`TemplateSotaAddMul`, `TemplateSotaCVR`, `TemplateSotaSynEval`).
-- `nas`: Ax 1.3+ multi-objective `Experiment` (with `max_consecutive_failures`), `TrialConfig`, and `TrialPipeline` (with `ResourceMonitor` telemetry).
+- `hpo`: Ax 1.3+ multi-objective `Experiment` (with `max_consecutive_failures`), `TrialConfig`, and `TrialPipeline` (with `ResourceMonitor` telemetry).
 
 ### `stats`, `modularui`, & `utils`
 - `stats`: streaming `Reducer`s (`Last`, `Ema`, `Mean`, `Window`, `Displacement`), `DisplacementFilter`, `UmapProcessor`, `OverallProcessor`, `Stream`, and paired/summary statistics (`hypothesis.py`: `mean_std_ci95`, `paired_ttest_p`, `paired_cohens_d`, `pearson_r`).

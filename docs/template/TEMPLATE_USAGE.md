@@ -171,10 +171,10 @@ clone = TemplateBase.from_dict(template.to_dict())
 
 ## Integration with `TrialConfig` and `Experiment`
 
-When running NAS with `positronixlab.nas`:
+When running NAS with `positronixlab.hpo`:
 
 ```python
-from positronixlab.nas import Experiment, TrialConfig
+from positronixlab.hpo import Experiment, TrialConfig
 from positronixlab.template import TemplateFactory
 
 template = TemplateFactory.FromName("mnist_fc")
@@ -186,7 +186,7 @@ cfg = TrialConfig.from_trial(
     trial_index=0,
 )
 
-# Option 2: Pass template directly to nas.Experiment
+# Option 2: Pass template directly to hpo.Experiment
 # exp = Experiment(name="mnist_hpo", template=template, objective="accuracy", eval_fn=...)
 ```
 
