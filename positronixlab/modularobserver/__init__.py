@@ -14,6 +14,7 @@ _LAZY_EXPORTS = {
     "infer_layer_readouts": ("positronixlab.modularobserver.readout", "infer_layer_readouts"),
     "make_readout_transform": ("positronixlab.modularobserver.readout", "make_readout_transform"),
     "make_readout_tap_transform": ("positronixlab.modularobserver.readout", "make_readout_tap_transform"),
+    "make_unit_capture": ("positronixlab.modularobserver.readout", "make_unit_capture"),
     "unit_kind_of": ("positronixlab.modularobserver.readout", "unit_kind_of"),
 }
 
@@ -38,5 +39,6 @@ __all__ = [
     "infer_layer_readouts",
     "make_readout_transform",
     "make_readout_tap_transform",
+    "make_unit_capture",
     "unit_kind_of",
 ]

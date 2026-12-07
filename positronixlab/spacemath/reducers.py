@@ -1,6 +1,8 @@
 from __future__ import annotations
 
-from collections.abc import Callable
+import inspect
+from collections.abc import Callable, Mapping
+from typing import Any
 
 import torch
 import torch.nn.functional as F
@@ -274,3 +276,17 @@ def get_reducer(name: str) -> Callable[..., Tensor]:
     if key not in REDUCERS:
         raise KeyError(f"Unknown reducer '{name}'. Available: {sorted(REDUCERS)}")
     return REDUCERS[key]
+
+
+def reducer_used_kwargs(name: str, kwargs: Mapping[str, Any]) -> dict[str, Any]:
+    """The entries of ``kwargs`` that reducer ``name`` takes as named parameters (sorted).
+
+    Reducers accept ``**kwargs`` and ignore what they do not use, so a full settings dict
+    (e.g. ``scorer_reducer_kwargs(...)``) can be passed to any of them; this keeps only the
+    settings that change its output, e.g. to key a cache: ``conv_mean`` -> ``{}``,
+    ``conv_gem`` -> ``gem_p`` and ``eps``."""
+    params = list(inspect.signature(get_reducer(name)).parameters.values())[1:]
+    named = {
+        p.name for p in params if p.kind in (p.POSITIONAL_OR_KEYWORD, p.KEYWORD_ONLY)
+    }
+    return {k: kwargs[k] for k in sorted(named) if k in kwargs}

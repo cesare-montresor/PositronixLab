@@ -26,6 +26,7 @@ from positronixlab.baselines.csordas.datasets import (
     PermutedMnistDataProvider,
     SCANDataProvider,
     TupleArithmeticDataProvider,
+    cifar10_class_removal,
 )
 from positronixlab.baselines.csordas.models import (
     CsordasConvModel,
@@ -486,6 +487,13 @@ DataProviderLoader.register(
     task_type="classification",
     builder=ClassRemovalDataProvider,
     description="Csordas et al. Leave-One-Class-Out wrapper",
+)
+DataProviderLoader.register(
+    name="csordas:cifar10_class_removal",
+    source="csordas",
+    task_type="classification",
+    builder=cifar10_class_removal,
+    description="Csordas et al. CIFAR-10 leave-one-class-out (without_0..9; torchvision download)",
 )
 DataProviderLoader.register(
     name="csordas:deepmind_math",

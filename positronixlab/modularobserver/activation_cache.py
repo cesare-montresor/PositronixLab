@@ -26,7 +26,11 @@ from positronixlab.modularobserver.readout import (
     infer_layer_readouts,
     make_readout_transform,
 )
-from positronixlab.spacemath.reducers import reduce_conv_mean, resolve_channel_reducer
+from positronixlab.spacemath.reducers import (
+    reduce_conv_mean,
+    reducer_used_kwargs,
+    resolve_channel_reducer,
+)
 from positronixlab.spacemath.scoring import activations_to_scores, scorer_reducer_kwargs
 from positronixlab.spacemath.types import ActivationType
 from positronixlab.utils.layers import get_maskable_layer_names, unpack_batch
@@ -169,8 +173,10 @@ class ActivationCache:
 
         ``channel_readout=True`` (the model has conv layers, see ``has_channel_units``): conv
         layers are captured through their readout, so the readout settings (point, resolved
-        conv reducer, ``apply_activation``) join the key in both modes. Left False, the path
-        is the same as before readouts existed (FC caches stay valid).
+        conv reducer, ``apply_activation``, and the reducer's own settings drawn from
+        ``active_q`` / ``score_kwargs``, see ``reducer_used_kwargs``) join the key in both
+        modes. Left False, the path is the same as before readouts existed (FC caches stay
+        valid).
         """
         payload = dict(signature_fields)
         payload["cache_mode"] = cache_mode
@@ -186,13 +192,21 @@ class ActivationCache:
                 }
             )
         if channel_readout:
+            readout_reducer = resolve_channel_reducer(reducer)
             payload.update(
                 {
                     "readout_point": "pre_residual",
-                    "readout_reducer": resolve_channel_reducer(reducer),
+                    "readout_reducer": readout_reducer,
                     "readout_apply_activation": bool(apply_activation),
                 }
             )
+            # settings the conv reducer itself reads (GeM p, local top-k radius/gamma/active_q);
+            # none for conv_mean, whose key is unchanged
+            used = reducer_used_kwargs(
+                readout_reducer, scorer_reducer_kwargs(active_q=active_q, **(score_kwargs or {}))
+            )
+            if used:
+                payload["readout_reducer_kwargs"] = used
         digest = hashlib.sha1(
             json.dumps(payload, sort_keys=True, default=str).encode("utf-8"),
             usedforsecurity=False,

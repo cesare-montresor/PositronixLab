@@ -304,6 +304,51 @@ def make_readout_tap_transform(
     return _factory
 
 
+def make_unit_capture(
+    model: nn.Module,
+    layer_names: Iterable[str],
+    *,
+    reducer: str | None = None,
+    apply_activation: bool = False,
+    reducer_kwargs: Mapping[str, Any] | None = None,
+) -> tuple[NodeTransformFactory, dict[str, str | None] | None]:
+    """``(tap_transform, activation_types)`` that read every layer's units as the scorer sees them.
+
+    For a ``ModelProbe`` capture followed by an activation applied per layer (e.g.
+    ``tasks.count_cluster_activity(tap_transform=..., activation_types=...)``): the captured
+    (B, U) values, with ``activation_types`` applied, equal the unit values the embedding
+    scores.
+
+    - No channel (conv) layer among ``layer_names``: today's capture exactly,
+      ``make_2d_reducer`` and, with ``apply_activation``, the activation of each layer that
+      has no norm in between (``infer_activation_types``); ``None`` without it.
+    - Otherwise channel layers go through :func:`make_readout_tap_transform` (norm,
+      activation and reducer applied at capture), so their activation type is None; dense
+      layers keep the plain capture and their activation type.
+    """
+    names = list(layer_names)
+    readouts = infer_layer_readouts(model, names)
+    act_types: dict[str, str | None] | None = (
+        {n: (r.activation if r.norm is None else None) for n, r in readouts.items()}
+        if apply_activation
+        else None
+    )
+    if not any(r.unit_kind == "channel" for r in readouts.values()):
+        return make_2d_reducer, act_types
+    if act_types is not None:
+        for n, r in readouts.items():
+            if r.unit_kind == "channel":
+                act_types[n] = None
+    tap = make_readout_tap_transform(
+        model,
+        readouts=readouts,
+        reducer=reducer,
+        apply_activation=apply_activation,
+        reducer_kwargs=reducer_kwargs,
+    )
+    return tap, act_types
+
+
 __all__ = [
     "READOUT_POINTS",
     "LayerReadout",
@@ -311,5 +356,6 @@ __all__ = [
     "infer_layer_readouts",
     "make_readout_tap_transform",
     "make_readout_transform",
+    "make_unit_capture",
     "unit_kind_of",
 ]
