@@ -780,3 +780,68 @@ def test_bug_warm_start_error_leaks_global_db_session(tmp_path):
 
     # Global engine should still be bound to exp.db_path, not bogus_db
     assert exp.db_path in str(get_engine().url)
+
+
+def _half_configured_db(tmp_path, name: str, tpl: TemplateBase) -> None:
+    """An ax.db holding only the experiment row, as left by a crash during configuration."""
+    from ax.api.client import Client
+    from ax.api.configs import StorageConfig
+
+    from positronixlab.nas.experiment import _ensure_sqlite_db
+
+    exp_dir = tmp_path / name
+    exp_dir.mkdir(parents=True)
+    url = f"sqlite:///{exp_dir / 'ax.db'}"
+    _ensure_sqlite_db(url)
+    client = Client(storage_config=StorageConfig(url=url), random_seed=0)
+    client.configure_experiment(name=name, parameters=tpl.to_parameter_configs())
+
+
+def _lr_template() -> TemplateBase:
+    tpl = TemplateBase("hpo")
+    tpl.add_range("learning_rate", [1e-4, 1e-2], "float", scaling="log")
+    return tpl
+
+
+def _lr_eval(cfg: ComposedTrialConfig) -> TrialResult:
+    return TrialResult(status="completed", metrics={"val_acc": 1.0 - abs(cfg.learning_rate - 1e-3)})
+
+
+def test_experiment_unloadable_db_without_finished_trials_starts_over(tmp_path):
+    tpl = _lr_template()
+    _half_configured_db(tmp_path, "half", tpl)
+
+    exp = Experiment(
+        name="half",
+        template=tpl,
+        objective="val_acc",
+        eval_fn=_lr_eval,
+        config_cls=ComposedTrialConfig,
+        output_dir=str(tmp_path),
+        initialization_budget=2,
+        random_seed=0,
+    )
+    exp.run(n_trials=2)
+    assert len(exp.client._experiment.trials) == 2
+    aside = list((tmp_path / "half").glob("ax.db.unloadable-*"))
+    assert len(aside) == 1
+
+
+def test_experiment_unloadable_db_with_finished_trials_raises(tmp_path):
+    tpl = _lr_template()
+    _half_configured_db(tmp_path, "half_done", tpl)
+    tdir = tmp_path / "half_done" / "trials" / "trial_000"
+    tdir.mkdir(parents=True)
+    (tdir / "result.json").write_text("{}")
+
+    with pytest.raises(RuntimeError, match="1 trial"):
+        Experiment(
+            name="half_done",
+            template=tpl,
+            objective="val_acc",
+            eval_fn=_lr_eval,
+            config_cls=ComposedTrialConfig,
+            output_dir=str(tmp_path),
+            random_seed=0,
+        )
+    assert (tmp_path / "half_done" / "ax.db").exists()

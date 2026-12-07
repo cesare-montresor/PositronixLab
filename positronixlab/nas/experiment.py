@@ -70,6 +70,19 @@ def _params_key(params: Mapping[str, Any]) -> tuple[tuple[str, str], ...]:
     return tuple(sorted((str(k), repr(v)) for k, v in params.items()))
 
 
+def _missing_setup(client: Client) -> str:
+    """Name the part of the Ax setup a loaded client lacks ('' when complete).
+
+    A crash between ``configure_experiment`` and ``configure_generation_strategy`` leaves an
+    experiment that loads but cannot generate trials.
+    """
+    if _ax_experiment(client).optimization_config is None:
+        return "optimization config"
+    if getattr(client, "_maybe_generation_strategy", None) is None:
+        return "generation strategy"
+    return ""
+
+
 def _ensure_sqlite_db(url: str) -> None:
     """Bind Ax's SQLAlchemy engine/session factory to `url` and ensure schema tables exist."""
     from ax.storage.sqa_store.db import (
@@ -196,9 +209,13 @@ class Experiment(Generic[TConfig]):
                     experiment_name=self.name,
                     storage_config=self.storage_config,
                 )
+                missing = _missing_setup(loaded_client)
+                if missing:
+                    raise ValueError(f"saved experiment is incomplete (no {missing})")
                 logger.info("Resumed Ax experiment '%s' from %s", self.name, self.db_path)
             except Exception as exc:
-                logger.warning("Could not load existing DB '%s' (%s); creating new experiment.", self.db_path, exc)
+                loaded_client = None
+                self._set_aside_unloadable_db(exc)
             if loaded_client is not None:
                 self._reconcile_interrupted_trials(loaded_client)
                 return loaded_client
@@ -228,6 +245,41 @@ class Experiment(Generic[TConfig]):
             allow_exceeding_initialization_budget=(self.parallel_init > 1),
         )
         return client
+
+    def _set_aside_unloadable_db(self, exc: Exception) -> None:
+        """Handle an ``ax.db`` that exists but cannot be resumed.
+
+        Typically a run that crashed while configuring the experiment: the experiment row is
+        saved, the rest (optimization config, generation strategy) is not. Ax refuses to create
+        a second experiment with the same name in that file, so the file is renamed to
+        ``ax.db.unloadable-<UTC>`` (kept, not deleted) and a new one is started. When trials
+        already finished (a ``result.json`` on disk) nothing is moved: silently starting over
+        would throw them away, so this raises instead.
+        """
+        finished = 0
+        if os.path.isdir(self.trials_dir):
+            finished = sum(
+                os.path.exists(os.path.join(self.trials_dir, d, "result.json")) for d in os.listdir(self.trials_dir)
+            )
+        if finished:
+            raise RuntimeError(
+                f"Cannot resume Ax experiment '{self.name}' from {self.db_path} ({exc}), and {finished} "
+                f"trial(s) already finished in {self.trials_dir}. Not starting over automatically: move "
+                "the experiment directory aside to restart, or repair the database."
+            ) from exc
+        from ax.storage.sqa_store.db import get_engine
+
+        get_engine().dispose()  # drop pooled connections to the old file before renaming it
+        aside = f"{self.db_path}.unloadable-{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}"
+        os.replace(self.db_path, aside)
+        logger.warning(
+            "Could not resume Ax experiment '%s' (%s) and no trial had finished: moved the database "
+            "to %s and starting a new experiment.",
+            self.name,
+            exc,
+            aside,
+        )
+        _ensure_sqlite_db(self._db_url)
 
     def _reconcile_interrupted_trials(self, client: Client) -> None:
         """Handle trials left in RUNNING state if a previous process crashed."""
