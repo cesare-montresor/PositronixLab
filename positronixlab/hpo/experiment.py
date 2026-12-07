@@ -83,6 +83,31 @@ def _missing_setup(client: Client) -> str:
     return ""
 
 
+def _set_bo_optimizer_kwargs(client: Client, optimizer_kwargs: Mapping[str, Any]) -> None:
+    """Pass BoTorch optimizer options (``num_restarts``, ``raw_samples``, ...) to every
+    model-based node of the client's generation strategy, then persist the strategy.
+
+    Ax 1.x ``configure_generation_strategy`` exposes no such option; the generator specs
+    accept them as ``model_gen_options["optimizer_kwargs"]``.
+    """
+    gs = client._generation_strategy_or_choose()
+    found = False
+    for node in gs._nodes:
+        for spec in node.generator_specs:
+            if "surrogate_spec" not in spec.generator_kwargs:  # Sobol / center nodes
+                continue
+            gen_options = dict(spec.generator_gen_kwargs.get("model_gen_options") or {})
+            gen_options["optimizer_kwargs"] = {
+                **dict(gen_options.get("optimizer_kwargs") or {}),
+                **dict(optimizer_kwargs),
+            }
+            spec.generator_gen_kwargs["model_gen_options"] = gen_options
+            found = True
+    if not found:
+        raise ValueError("bo_optimizer_kwargs given, but the generation strategy has no BO node")
+    client.set_generation_strategy(generation_strategy=gs)
+
+
 def _ensure_sqlite_db(url: str) -> None:
     """Bind Ax's SQLAlchemy engine/session factory to `url` and ensure schema tables exist."""
     from ax.storage.sqa_store.db import (
@@ -143,6 +168,8 @@ class Experiment(Generic[TConfig]):
         reconcile_running: str = "fail",
         random_seed: int | None = None,
         max_consecutive_failures: int | None = 10,
+        bo_device: str | None = None,
+        bo_optimizer_kwargs: Mapping[str, Any] | None = None,
     ):
         if trial_pipeline_cls is None and eval_fn is None:
             raise ValueError("Provide either `trial_pipeline_cls` or `eval_fn`.")
@@ -164,6 +191,12 @@ class Experiment(Generic[TConfig]):
         self.generation_method = generation_method
         self.initialization_budget = initialization_budget
         self.initialize_with_center = initialize_with_center
+        # BO candidate generation (main process): torch device for the surrogate fit and the
+        # acquisition optimisation, and BoTorch optimizer options (e.g. num_restarts,
+        # raw_samples; Ax defaults 20 / 1024). Both apply when the generation strategy is
+        # created; a resumed experiment keeps the strategy stored in ax.db.
+        self.bo_device = bo_device
+        self.bo_optimizer_kwargs = dict(bo_optimizer_kwargs) if bo_optimizer_kwargs else None
 
         self.parallel_init = max(1, int(parallel_init))
         self.parallel_bo = max(1, int(parallel_bo))
@@ -243,7 +276,10 @@ class Experiment(Generic[TConfig]):
             initialization_budget=init_budget,
             initialize_with_center=self.initialize_with_center,
             allow_exceeding_initialization_budget=(self.parallel_init > 1),
+            torch_device=self.bo_device,
         )
+        if self.bo_optimizer_kwargs:
+            _set_bo_optimizer_kwargs(client, self.bo_optimizer_kwargs)
         return client
 
     def _set_aside_unloadable_db(self, exc: Exception) -> None:
@@ -314,6 +350,8 @@ class Experiment(Generic[TConfig]):
             "initialization_budget": self.initialization_budget,
             "parallel_init": self.parallel_init,
             "parallel_bo": self.parallel_bo,
+            "bo_device": self.bo_device,
+            "bo_optimizer_kwargs": self.bo_optimizer_kwargs,
             "config_cls": f"{self.config_cls.__module__}.{self.config_cls.__qualname__}",
             "db_path": self.db_path,
         }

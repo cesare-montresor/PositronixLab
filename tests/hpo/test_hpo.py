@@ -845,3 +845,47 @@ def test_experiment_unloadable_db_with_finished_trials_raises(tmp_path):
             random_seed=0,
         )
     assert (tmp_path / "half_done" / "ax.db").exists()
+
+
+def test_experiment_bo_optimizer_kwargs_reach_botorch_and_persist(tmp_path, monkeypatch):
+    from ax.generators.torch.botorch_modular import acquisition as ax_acq
+
+    seen: list[dict[str, Any]] = []
+    for fn_name in ("optimize_acqf", "optimize_acqf_mixed", "optimize_acqf_mixed_alternating"):
+        original = getattr(ax_acq, fn_name)
+
+        def spy(*args: Any, _original: Any = original, **kwargs: Any) -> Any:
+            seen.append(kwargs)
+            return _original(*args, **kwargs)
+
+        monkeypatch.setattr(ax_acq, fn_name, spy)
+
+    tpl = _lr_template()
+    tpl.add_choice("model_type", ["fc", "cnn"], "str", is_ordered=False)
+    opt = {"num_restarts": 2, "raw_samples": 16}
+
+    def make() -> Experiment:
+        return Experiment(
+            name="bo_opts",
+            template=tpl,
+            objective="val_acc",
+            eval_fn=_lr_eval,
+            config_cls=ComposedTrialConfig,
+            output_dir=str(tmp_path),
+            initialization_budget=3,
+            random_seed=0,
+            bo_device="cpu",
+            bo_optimizer_kwargs=opt,
+        )
+
+    exp = make()
+    exp.run(n_trials=4)
+    assert seen, "no BoTorch optimizer call recorded"
+    assert all(k["num_restarts"] == 2 and k["raw_samples"] == 16 for k in seen)
+
+    # The options live in the stored generation strategy, so a resumed run keeps them.
+    resumed = make()
+    gs = resumed.client._generation_strategy_or_choose()
+    bo_specs = [s for n in gs._nodes for s in n.generator_specs if "surrogate_spec" in s.generator_kwargs]
+    assert bo_specs
+    assert all(s.generator_gen_kwargs["model_gen_options"]["optimizer_kwargs"] == opt for s in bo_specs)
