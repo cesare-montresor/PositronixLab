@@ -1,3 +1,9 @@
+from positronixlab.spacemath.cluster_scores import (
+    CLUSTER_REDUCERS,
+    ClusterScores,
+    cluster_scores,
+    cluster_values,
+)
 from positronixlab.spacemath.common import (
     effective_rank,
     set_fast_matmul,
@@ -119,6 +125,11 @@ from positronixlab.spacemath.weighting import (
 )
 
 __all__ = [
+    # Cluster scores (model space)
+    "CLUSTER_REDUCERS",
+    "ClusterScores",
+    "cluster_scores",
+    "cluster_values",
     # Space geometry & distances
     "SpaceType",
     "effective_rank",

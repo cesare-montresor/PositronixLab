@@ -115,27 +115,36 @@ loss, metrics = step.compute_loss(positions, scores)
 loss.backward()
 ```
 
-## 6. Tracking Cluster Identities (`ClusterTracker` & `ModularOverSpace`)
+## 6. Model Space (`ModelSpace`, `ClusterIdentityTracker`)
+
+Sequential use: weights and layer clusters frozen, the clusters of every layer become points of one space.
 
 ```python
 import torch
-from positronixlab.modularspace import ClusterTracker, LayerSpaceConfig, ModularOverSpace
+from positronixlab.modularspace import ModelSpace, ModelSpaceConfig
+from positronixlab.tasks.model_readout import bypassable_layers, model_module_masks
 
-# Single-layer tracker
-tracker = ClusterTracker(d_out=2, seed=7, max_history=100)
-labels_t0 = torch.tensor([0, 0, 1, 1])
-centroids_t0 = torch.tensor([[0.0, 0.0], [3.0, 3.0]])
-state0, events0 = tracker.step(labels_t0, centroids_t0)
+labels = {"fc1": fc1_labels, "fc2": fc2_labels}  # final layer clusterings, (U_l,) each
+space = ModelSpace(ModelSpaceConfig(model_space_size=8), labels, seed=0)
+for unit_scores in batches:  # {"fc1": (B, U_1), "fc2": (B, U_2)} unit scores in [-1, 1]
+    space.step(unit_scores)
 
-# Multi-layer manager
-overspace = ModularOverSpace(
-    config=LayerSpaceConfig(modular_overspace_size=4),
-    observed_layers={},
-    device=torch.device("cpu"),
-    stats_enabled=True,
-)
-state, events = overspace.update("fc1", labels_t0, centroids_t0)
-outer_coords = overspace.get_positions("fc1")  # shape: (K, 4)
+pts = space.points()
+model_labels = clusterer.fit_predict(pts.positions)  # any modularcluster clusterer
+masks = model_module_masks(
+    pts.positions, model_labels, pts.layers, pts.cluster_ids, labels,
+    mode="hard", coverage="graph", bypassable=bypassable_layers(model, labels),
+)  # {"module_<m>": unit-level SubnetworkMask}
+```
+
+Snapshot / live use: `space.update_labels("fc1", new_labels)` moves to a new clustering of a layer and returns the `ClusterTransition` (`survive` / `merge` / `split` / `new`, lineage ids); points and Adam moments follow it. The tracker alone:
+
+```python
+from positronixlab.modularspace import ClusterIdentityTracker
+
+tracker = ClusterIdentityTracker(fraction=0.5)
+t0 = tracker.step(torch.tensor([0, 0, 0, 0, 1, 1]))  # all "new", lineages [0, 1]
+t1 = tracker.step(torch.tensor([0, 0, 0, 2, 1, 1]))  # kinds ("survive", "survive", "split")
 ```
 
 ## 7. Retired `ModularSpace` (V1)

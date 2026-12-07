@@ -14,7 +14,7 @@ It builds a decoupled, vector-space **"brain atlas"** of a model's computation u
 
 * **Decoupled Modular Space (`modularspace`, `spacemath`)** — Maps detached layer activations to `[-1, 1]` functional scores and optimizes per-layer unit embeddings (`[num_cus, space_dim]`) via composable contrastive objectives (`SpaceStep`, presets, `torch.compile`-accelerated primitives) without backpropagating into the base model.
 * **Non-Invasive Model Observation & Probing (`modelprobe`, `modularobserver`)** — Zero-mutation external side-taps (`ModelProbe`, `FXTap` with `torch.compile` support, `AsyncHookTap` + CUDA side-stream `ActivationBus` with pluggable backpressure, `BlockingHookTap` for forward/backward interventions, and true tensor-ID dataflow DAG tracing), plus the frozen-model `ActivationCache`.
-* **Adaptive Clustering & Identity Tracking (`modularcluster`, `modularspace`)** — FAISS-backed adaptive K-Means, streaming clustering, and persistent cluster identity tracking (`ClusterIdentityTracker`, `StreamingClusterTracker`) across training epochs.
+* **Adaptive Clustering & Identity Tracking (`modularcluster`, `modularspace`)** — FAISS-backed adaptive K-Means, streaming clustering, and persistent cluster identity tracking (`ClusterIdentityTracker`, `StreamingClusterTracker`) across training epochs, and a model-level space whose points are the clusters of every layer (`ModelSpace`).
 * **Unified Subnetwork Evaluation Contract (`tasks`)** — Canonical `SubnetworkMask`, non-destructive `MaskApplier` (`retain`, `zero_ablate`, `random_ablate`, `randomly_sampled`, `complement_sampled` ablation modes), `AtlasDiscoverer`, and `ModularityBenchmark` for apples-to-apples comparisons.
 * **SOTA Baselines Included (`baselines`)** — Unified `ModelLoader`, `DataProviderLoader`, and discoverers for **Csordás et al.** (Gumbel-Sigmoid weight masking, Add/Mul, Tuple Arithmetic, Permuted MNIST), **Lepori et al.** (CVR / SynEval odd-one-out), and **NeuroSurgeon** (continuous sparsification, hard concrete, magnitude pruning).
 * **Multi-Objective HPO & Live Visualization (`hpo`, `modularui`, `stats`)** — Ax 1.3+ multi-objective experiment orchestration, streaming UMAP/EMA reducers, and a thread-safe Dash/Plotly/Cytoscape dashboard.
@@ -121,7 +121,7 @@ See [examples/tasks/example_atlas_vs_sota.py](https://github.com/cesare-montreso
 | Module | Responsibility |
 | :--- | :--- |
 | `positronixlab.spacemath` | Functional scoring, contrastive kernels, weighting, losses, reducers, and `torch.compile` utilities |
-| `positronixlab.modularspace` | `LayerSpace`, `LayerSpaceConfig`, `SpaceStep`, presets, `ModularOverSpace`, and `ClusterIdentityTracker` |
+| `positronixlab.modularspace` | `LayerSpace`, `LayerSpaceConfig`, `SpaceStep`, presets, `ClusterIdentityTracker`, `ModelSpace` |
 | `positronixlab.modelprobe` | Observer v2: `ModelProbe`, `ModelTopology` (true dataflow DAG), `ActivationBus`/`LayerPort`, `FXTap` (`torch.compile`), `AsyncHookTap`, and `BlockingHookTap` |
 | `positronixlab.modularobserver` | `ActivationCache` (frozen-model activation/score disk cache) and `infer_activation_types` |
 | `positronixlab.modularcluster` | Adaptive FAISS K-Means (`ModularClusterKmeans`) and `StreamingClusterTracker` |

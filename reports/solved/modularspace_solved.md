@@ -30,3 +30,9 @@ Archived 2026-12-06 (v0.2.0)
 - **Design 3**: `modular_space_spatial_radius` in `LayerSpaceConfig`; `space_epochs` drives the cosine LR schedule.
 - **Design 4**: `custertracker.py` typo kept on purpose (AGENTS.md); docstring now points to `examples/modularspace/example_custertracker.py`.
 - **Design 7**: `torch.compile` wrappers skip CPU calls by default; cache dirs documented in AGENTS.md.
+
+---
+
+Archived 2026-12-07
+
+- **T1 / v0.1.3 B5 (matching rule, merge weights)** and **T2 (`ModularOverSpace` seeds, unused `observed_layers`)**: `custertracker.py` and `modularoverspace.py` removed. `cluster_identity.py` matches by strict majorities on both sides (unique, size-independent); merges are weighted by old cluster sizes by design (the whole mass of a cluster votes, `docs/modularspace/cluster_identity_tracking.md`); positions moved to `ModelSpace` (one space, one seed).

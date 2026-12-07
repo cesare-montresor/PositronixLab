@@ -82,18 +82,18 @@ positions (np.ndarray | torch.Tensor, [N, D])
 
 ---
 
-## Relationship to `modularspace.ClusterTracker`
+## Relationship to `modularspace.ClusterIdentityTracker`
 
 PositronixLab has two cluster-tracking classes with distinct scopes:
 
-| Aspect | `modularcluster.StreamingClusterTracker` | `modularspace.ClusterTracker` (`custertracker.py`) |
+| Aspect | `modularcluster.StreamingClusterTracker` | `modularspace.ClusterIdentityTracker` (`cluster_identity.py`) |
 | :--- | :--- | :--- |
-| Owns clustering? | Yes (wraps `ModularClusterKmeansStream`) | No (consumes pre-computed `(assignment, centroids)`) |
-| Matching method | Centroid distance + Hungarian assignment (1:1, same `K` only) | Item-overlap matrix across arbitrary `K` changes |
-| Transitions modeled | Same-`K` continuity + debounced `K` change | `match`, `split`, `merge`, `switch`, `add`, `remove` |
-| Outer-space projection | No | Yes (maintains stable outer-space coordinates) |
+| Owns clustering? | Yes (wraps `ModularClusterKmeansStream`) | No (consumes labels) |
+| Matching method | Centroid distance + Hungarian assignment (1:1, same `K` only) | Shared members, strict majorities, across arbitrary `K` changes |
+| Transitions modeled | Same-`K` continuity + debounced `K` change | `survive`, `merge`, `split`, `new` (+ ended lineages) |
+| Outer-space projection | No | No (the `ModelSpace` owns the points and follows the transitions) |
 
-They can be composed: `StreamingClusterTracker` stabilizes online clustering, and `ClusterTracker` maps the resulting cluster assignments into a persistent outer-space atlas.
+They can be composed: `StreamingClusterTracker` stabilizes online clustering, and `ClusterIdentityTracker` gives the resulting clusters persistent lineages for the `ModelSpace`.
 
 ---
 

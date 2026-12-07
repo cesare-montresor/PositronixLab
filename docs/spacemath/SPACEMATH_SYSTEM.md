@@ -96,7 +96,7 @@ Reducers collapse architecture-specific activations into per-unit scalar summari
   - `"inv_freq_both"` (`weight_inv_freq_both`): applies inverse-frequency scaling $f^{-\alpha}$ to `w_on` and complementary $(1 - f)^{-\alpha}$ scaling to `w_off` (using `ema_freq`, `freq`, or `stats`).
   - `"uniform"` (`weight_uniform`): binary `1.0` / `0.0` weights ignoring score magnitude.
 - **Scope masks**:
-  - `mask_global_scope(U, device, dtype, unit_mask=None)` -> `(1, U)` mask (optionally masking out inactive slots, e.g., in `ModularOverSpace`).
+  - `mask_global_scope(U, device, dtype, unit_mask=None)` -> `(1, U)` mask (optionally masking out empty slots, e.g., in `ModelSpace`).
   - `mask_cluster_membership(labels, num_units, device, dtype, unit_mask=None)` -> `(K, U)` one-hot cluster mask excluding negative noise labels (`-1`); returns `None` when fewer than 2 clusters exist.
 
 ### 2.5 Contrastive Steps (`contrast.py`)

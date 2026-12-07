@@ -17,6 +17,7 @@ From the pairwise counts ``C[i, j]`` (samples on which units i and j are both ac
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping
 
 import torch
@@ -73,4 +74,64 @@ def mask_set_iou(a: Mapping[str, SubnetworkMask], b: Mapping[str, SubnetworkMask
     return sum(ious) / len(ious) if ious else float("nan")
 
 
-__all__ = ["coactivation_affinity", "mask_set_iou", "participation_coefficient"]
+def eigengap_dim(affinity: torch.Tensor, k_min: int = 2, k_max: int | None = None, eps: float = 1e-12) -> int:
+    """Number of groups suggested by the largest eigengap of the normalised affinity.
+
+    Eigenvalues of D^{-1/2} A D^{-1/2} in decreasing order; returns the d in [k_min, k_max]
+    maximising lambda_d - lambda_{d+1} (von Luxburg 2007, sec. 8.3). Used as the spectral
+    embedding dimension: keeping more eigenvectors than groups adds within-group directions
+    that row normalisation turns into spurious splits.
+    """
+    a = affinity.double()
+    a = 0.5 * (a + a.T)
+    deg = a.sum(dim=1)
+    inv = torch.where(deg > eps, deg.clamp_min(eps).rsqrt(), torch.zeros_like(deg))
+    evals = torch.linalg.eigvalsh(inv.unsqueeze(1) * a * inv.unsqueeze(0)).flip(0)
+    n = int(evals.numel())
+    hi = n - 1 if k_max is None else min(int(k_max), n - 1)
+    lo = max(1, min(int(k_min), hi))
+    gaps = evals[lo - 1 : hi] - evals[lo : hi + 1]
+    return lo + int(gaps.argmax())
+
+
+def coactivation_partition(
+    active: torch.Tensor,
+    *,
+    k_min: int = 2,
+    k_max: int | None = None,
+    dim: int | str = "eigengap",
+    n_init: int = 1,
+) -> torch.Tensor:
+    """Partition items by their co-activation graph alone (non-learned control, any level).
+
+    ``active`` (B, N) bool: which items (units of a layer, or clusters of a whole model) are
+    active on each sample. Affinity = ``coactivation_affinity``, closed-form spectral embedding
+    with row-normalised eigenvectors (Ng-Jordan-Weiss) of dimension ``dim`` (``"eigengap"``:
+    ``eigengap_dim``; an int: fixed), then the silhouette-selected cosine k-means used
+    everywhere else. ``k_max`` defaults to clamp(round(sqrt N), 8, 32), capped at N // 2.
+    Returns (N,) labels. At model level this is the baseline the model space must beat: if it
+    does not, the learned embedding adds nothing over the statistics it is trained on.
+    """
+    from positronixlab.modularcluster.modularcluster_kmeans import ModularClusterKmeans
+    from positronixlab.spacemath.spectral import spectral_embedding
+
+    a = torch.as_tensor(active).float()
+    n_samples, n_items = int(a.shape[0]), int(a.shape[1])
+    if n_items < 4:
+        return torch.zeros(n_items, dtype=torch.long)
+    if k_max is None:
+        k_max = min(32, max(8, round(math.sqrt(n_items))))
+    k_max = max(int(k_min), min(int(k_max), max(2, n_items // 2), n_items - 1))
+    aff = coactivation_affinity(a.T @ a, n_samples)
+    if dim == "eigengap":
+        emb_dim = eigengap_dim(aff, k_min, k_max)
+    elif isinstance(dim, int):
+        emb_dim = int(dim)
+    else:
+        raise ValueError(f"dim must be 'eigengap' or an int, got {dim!r}.")
+    emb = spectral_embedding(aff, max(1, min(emb_dim, n_items - 1)), scale="rownorm").float()
+    clusterer = ModularClusterKmeans(metric="cosine", k_min=int(k_min), k_max=k_max, n_init=n_init)
+    return clusterer.fit_predict(emb).cpu().long()
+
+
+__all__ = ["coactivation_affinity", "coactivation_partition", "eigengap_dim", "mask_set_iou", "participation_coefficient"]
