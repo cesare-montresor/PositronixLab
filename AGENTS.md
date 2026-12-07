@@ -40,7 +40,7 @@ Split from a single monorepo into 4 sibling repos (plus SOTA reference symlinks 
 ## Directory map
 - `positronixlab/` — Pure library source code (no `tests/`, `docs/`, `examples/`, or `legacy/`):
   - `spacemath/` — Modular primitives (`scoring.py`, `contrast.py`, `weighting.py`, `losses.py`, `reducers.py`, `space_type.py`, `sigreg.py`), `types.py` (`LayerType`/`ActivationType`), `common.py` (`torch.compile` wrappers, tensor helpers, `effective_rank`), and the retired v1 `SpaceMath` (`spacemath.py`, full path only).
-  - `modularspace/` — `LayerSpace`, `LayerSpaceConfig`, `SpaceStep`, `SpaceEarlyStopper` (`early_stopping.py`), `presets.py`, `ModularOverSpace`, retired v1 `ModularSpace` (`modularspace.py`, full path only), and `custertracker.py` [sic].
+  - `modularspace/` — `LayerSpace`, `LayerSpaceConfig`, `SpaceStep`, `SpaceEarlyStopper` (`early_stopping.py`), `presets.py`, retired v1 `ModularSpace` (`modularspace.py`, full path only), `ClusterIdentityTracker` (`cluster_identity.py`) and the model space `ModelSpace`/`ModelSpaceConfig` (`modelspace.py`; cluster scores in `spacemath/cluster_scores.py`, readout in `tasks/model_readout.py`).
   - `modelprobe/` — Observer v2 (zero `parallelazy` dep): `ModelTopology` (unified `LayerFilter`/`extract_layer_metrics`, tensor-ID dataflow DAG + in-place op detection), `ActivationBus`/`LayerPort` (CUDA side-stream + `UnboundedPolicy`/`BoundedPolicy`/`ExternalPacingPolicy`), `FXTap` (`torch.compile`-native external FX wrapper), `AsyncHookTap`, `BlockingHookTap`, and `ModelProbe`.
   - `modularobserver/` — `ActivationCache` + `infer_activation_types`/`infer_layer_info` (`activation_cache.py`) and per-layer unit readouts `LayerReadout`/`infer_layer_readouts`/`make_readout_(tap_)transform` (`readout.py`); lazy-exported, no `parallelazy`. Observer v1 was removed; capture goes through `modelprobe`.
   - `modularcluster/` — Adaptive FAISS K-Means (`ModularClusterKmeans`), streaming K-Means, `StreamingClusterTracker`.
@@ -80,7 +80,7 @@ Split from a single monorepo into 4 sibling repos (plus SOTA reference symlinks 
 
 ## Conventions and gotchas
 - Keep `drop_last=True` as the default across `DataProvider`/`DataReader` splits (`drop_last=False` causes partial-batch crashes downstream).
-- Keep typo in `modularspace/custertracker.py` (re-exported in `modularspace/__init__.py`) unless updating all callers.
+- Importing anything under `modularcluster` (even `modularcluster.labels`) runs its `__init__`, which loads FAISS: low-level modules (`spacemath`, `modularspace`) inline the `-1` noise rule instead.
 - Import layering: low-level modules (`dataprovider`, `modelprobe`, `modularobserver`, `spacemath`, `stats`, `utils`) must not import `baselines`/`tasks` at module level (cycle via `tasks.atlas_discoverer` → `activation_cache`); put shared helpers in `utils/layers.py`.
 - Retired methods (v1 `SpaceMath`, `ModularSpace`, `tasks/compositionality/`, `loss_centers_repulsion`) stay in the library for the record: unexported, unused by presets/templates/pipelines, tested, listed as `retired` in `docs/methods/METHODS_GUIDE.md`. Only plumbing gets deleted.
 - `SubtaskSplit` exposes `train_loader()`/`val_loader()`/`test_loader()` methods, not `.train`/`.val`/`.test` attributes; use `tasks.benchmarks.resolve_split_loader(obj, split)`. Test fakes with `SimpleNamespace(val=...)` once hid this.
