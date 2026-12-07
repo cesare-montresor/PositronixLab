@@ -889,3 +889,30 @@ def test_experiment_bo_optimizer_kwargs_reach_botorch_and_persist(tmp_path, monk
     bo_specs = [s for n in gs._nodes for s in n.generator_specs if "surrogate_spec" in s.generator_kwargs]
     assert bo_specs
     assert all(s.generator_gen_kwargs["model_gen_options"]["optimizer_kwargs"] == opt for s in bo_specs)
+
+
+def test_experiment_resumes_bool_choice_with_dependents(tmp_path):
+    # Ax stores `dependents` as JSON (keys become "true"/"false"); resuming must still work.
+    tpl = _lr_template()
+    tpl.add_choice("use_extra", [False, True], "bool", dependent_parameters={True: ["extra"]})
+    tpl.add_choice("extra", [3, 5], "int", is_ordered=True)
+
+    def make() -> Experiment:
+        return Experiment(
+            name="bool_deps",
+            template=tpl,
+            objective="val_acc",
+            eval_fn=_lr_eval,
+            config_cls=ComposedTrialConfig,
+            output_dir=str(tmp_path),
+            initialization_budget=2,
+            random_seed=0,
+        )
+
+    make().run(n_trials=2)
+    resumed = make()
+    assert len(resumed.client._experiment.trials) == 2
+    param = resumed.client._experiment.search_space.parameters["use_extra"]
+    assert param.dependents == {True: ["extra"]}
+    resumed.run(n_trials=3)
+    assert len(resumed.client._experiment.trials) == 3

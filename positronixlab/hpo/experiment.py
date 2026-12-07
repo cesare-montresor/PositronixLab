@@ -108,6 +108,51 @@ def _set_bo_optimizer_kwargs(client: Client, optimizer_kwargs: Mapping[str, Any]
     client.set_generation_strategy(generation_strategy=gs)
 
 
+_AX_DEPENDENTS_DECODING_FIXED = False
+
+
+def _fix_ax_dependents_decoding() -> None:
+    """Make Ax load hierarchical parameters whose values are not strings.
+
+    Ax stores a parameter's ``dependents`` mapping as JSON, whose object keys are always
+    strings: ``{True: [...]}`` comes back as ``{"true": [...]}``, which Ax 1.3 then rejects
+    ("Value true in `dependents` argument is not among the parameter values"), so an
+    experiment with a bool/int/float choice that has dependents cannot be resumed. This maps
+    each key back to the parameter value it was written from. Idempotent.
+    """
+    global _AX_DEPENDENTS_DECODING_FIXED
+    if _AX_DEPENDENTS_DECODING_FIXED:
+        return
+    import json
+
+    from ax.storage.sqa_store.decoder import Decoder
+
+    original = Decoder.parameter_from_sqa
+
+    def parameter_from_sqa(self: Any, parameter_sqa: Any) -> Any:
+        dependents = parameter_sqa.dependents
+        values = list(parameter_sqa.choice_values or ())
+        if parameter_sqa.fixed_value is not None:
+            values.append(parameter_sqa.fixed_value)
+        stale = [k for k in dependents or () if isinstance(k, str) and k not in values]
+        if not stale:
+            return original(self, parameter_sqa)
+        by_text: dict[str, Any] = {}
+        for v in values:
+            by_text.setdefault(json.dumps(v), v)
+            by_text.setdefault(str(v), v)
+        parameter_sqa.dependents = {
+            (by_text.get(k, k) if k in stale else k): deps for k, deps in dependents.items()
+        }
+        try:
+            return original(self, parameter_sqa)
+        finally:
+            parameter_sqa.dependents = dependents
+
+    Decoder.parameter_from_sqa = parameter_from_sqa  # type: ignore[method-assign]
+    _AX_DEPENDENTS_DECODING_FIXED = True
+
+
 def _ensure_sqlite_db(url: str) -> None:
     """Bind Ax's SQLAlchemy engine/session factory to `url` and ensure schema tables exist."""
     from ax.storage.sqa_store.db import (
@@ -116,6 +161,7 @@ def _ensure_sqlite_db(url: str) -> None:
         init_engine_and_session_factory,
     )
 
+    _fix_ax_dependents_decoding()
     init_engine_and_session_factory(url=url, force_init=True)
     create_all_tables(get_engine())
 
