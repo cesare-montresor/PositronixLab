@@ -22,6 +22,7 @@ _BUILTIN_MODULES: dict[str, str] = {
     "cifar10": "positronixlab.dataprovider.cifar10_dataprovider",
     "cifar100": "positronixlab.dataprovider.cifar100_dataprovider",
     "covertype": "positronixlab.dataprovider.covertype_dataprovider",
+    "synthetic_images": "positronixlab.dataprovider.synthetic_images_dataprovider",
     "higgs": "positronixlab.dataprovider.higgs_dataprovider",
     "scan": "positronixlab.dataprovider.scan_dataprovider",
     "csordas:scan": "positronixlab.dataprovider.scan_dataprovider",
