@@ -55,6 +55,15 @@ def reduce_conv_locality(
     return (1.0 - locality_weight) * magnitude + locality_weight * locality
 
 
+def reduce_conv_mean(activations: Tensor, **kwargs) -> Tensor:
+    """Conv feature maps (bs, C, ...) -> (bs, C) per-channel spatial mean (global average
+    pooling). The default channel readout: on the activation's output it is mean(ReLU(x)), the
+    channel's average firing. Already-reduced 2D (bs, C) passes through."""
+    if activations.ndim <= 2:
+        return activations
+    return activations.mean(dim=tuple(range(2, activations.ndim)))
+
+
 def reduce_conv_l2(activations: Tensor, **kwargs) -> Tensor:
     """Conv feature maps (bs, C, ...) -> (bs, C) per-channel L2 norm (sign-blind on
     pre-activations, see ``reduce_conv_locality``)."""
@@ -216,6 +225,7 @@ REDUCERS_BY_ARCH: dict[str, dict[str, Callable[..., Tensor]]] = {
         "linear": reduce_linear,
     },
     "conv": {
+        "conv_mean": reduce_conv_mean,
         "conv_local_topk": reduce_conv_local_topk,
         "conv_locality": reduce_conv_locality,
         "conv_l2": reduce_conv_l2,
@@ -238,13 +248,24 @@ REDUCERS: dict[str, Callable[..., Tensor]] = {
 
 DEFAULT_REDUCER_BY_LAYER: dict[str, str] = {
     "linear": "linear",
-    "conv": "conv_locality",
-    "conv2d": "conv_locality",
-    "conv1d": "conv_l2",
+    "conv": "conv_mean",
+    "conv2d": "conv_mean",
+    "conv1d": "conv_mean",
     "rnn": "seq_mean",
     "lstm": "seq_mean",
     "transformer": "seq_mean",
 }
+
+
+DEFAULT_CHANNEL_REDUCER = "conv_mean"
+
+
+def resolve_channel_reducer(name: str | None) -> str:
+    """Reducer name for a channel (conv) readout: ``name`` when it is a conv reducer, else
+    ``conv_mean``. One reducer setting is shared by dense and channel layers, so a dense or
+    sequence name (``"linear"``, ``"seq_mean"``, None) means the default for channels."""
+    key = str(name).strip().lower() if name is not None else ""
+    return key if key in REDUCERS_BY_ARCH["conv"] else DEFAULT_CHANNEL_REDUCER
 
 
 def get_reducer(name: str) -> Callable[..., Tensor]:

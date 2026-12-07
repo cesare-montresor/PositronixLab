@@ -33,6 +33,7 @@ from positronixlab.spacemath.losses import (
     loss_vicreg_centers,
 )
 from positronixlab.spacemath.reducers import (
+    DEFAULT_CHANNEL_REDUCER,
     DEFAULT_REDUCER_BY_LAYER,
     REDUCERS,
     REDUCERS_BY_ARCH,
@@ -41,12 +42,14 @@ from positronixlab.spacemath.reducers import (
     reduce_conv_local_topk,
     reduce_conv_locality,
     reduce_conv_max,
+    reduce_conv_mean,
     reduce_conv_mean_abs,
     reduce_linear,
     reduce_seq_cls,
     reduce_seq_energy,
     reduce_seq_max,
     reduce_seq_mean,
+    resolve_channel_reducer,
 )
 from positronixlab.spacemath.scoring import (
     SCORERS,
@@ -66,6 +69,7 @@ from positronixlab.spacemath.scoring import (
     score_unit_top_k,
     score_zscore_batch,
     score_zscore_row,
+    scorer_reducer_kwargs,
 )
 from positronixlab.spacemath.sigreg import (
     SIGREG_METHODS,
@@ -128,6 +132,7 @@ __all__ = [
     "distance_elementwise",
     "distance_pairwise",
     # Architecture reducers
+    "DEFAULT_CHANNEL_REDUCER",
     "DEFAULT_REDUCER_BY_LAYER",
     "REDUCERS",
     "REDUCERS_BY_ARCH",
@@ -138,6 +143,8 @@ __all__ = [
     "reduce_conv_l2",
     "reduce_conv_mean_abs",
     "reduce_conv_max",
+    "reduce_conv_mean",
+    "resolve_channel_reducer",
     "reduce_seq_mean",
     "reduce_seq_max",
     "reduce_seq_cls",
@@ -146,6 +153,7 @@ __all__ = [
     "SCORERS",
     "get_scorer",
     "activations_to_scores",
+    "scorer_reducer_kwargs",
     "score_normalize_by_threshold",
     "score_quantile",
     "score_top_k",

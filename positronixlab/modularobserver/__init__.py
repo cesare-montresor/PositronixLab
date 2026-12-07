@@ -1,4 +1,4 @@
-"""Activation caching for frozen models (built on ``modelprobe``)."""
+"""Activation caching and per-layer unit readouts for frozen models (built on ``modelprobe``)."""
 
 from __future__ import annotations
 
@@ -9,6 +9,12 @@ _LAZY_EXPORTS = {
     "infer_layer_info": ("positronixlab.modularobserver.activation_cache", "infer_layer_info"),
     "infer_activation_types": ("positronixlab.modularobserver.activation_cache", "infer_activation_types"),
     "reduce_activation_2d": ("positronixlab.modularobserver.activation_cache", "reduce_activation_2d"),
+    "LayerReadout": ("positronixlab.modularobserver.readout", "LayerReadout"),
+    "has_channel_units": ("positronixlab.modularobserver.readout", "has_channel_units"),
+    "infer_layer_readouts": ("positronixlab.modularobserver.readout", "infer_layer_readouts"),
+    "make_readout_transform": ("positronixlab.modularobserver.readout", "make_readout_transform"),
+    "make_readout_tap_transform": ("positronixlab.modularobserver.readout", "make_readout_tap_transform"),
+    "unit_kind_of": ("positronixlab.modularobserver.readout", "unit_kind_of"),
 }
 
 
@@ -27,4 +33,10 @@ __all__ = [
     "infer_layer_info",
     "infer_activation_types",
     "reduce_activation_2d",
+    "LayerReadout",
+    "has_channel_units",
+    "infer_layer_readouts",
+    "make_readout_transform",
+    "make_readout_tap_transform",
+    "unit_kind_of",
 ]

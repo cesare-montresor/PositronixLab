@@ -309,6 +309,7 @@ class ModularityBenchmark:
         bias_mode: BiasMode = "keep",
         seed: int = 42,
         mask_policy: MaskPolicy = "single",
+        ablate_norm: bool = False,
     ) -> None:
         if mask_policy not in ("single", "split", "both"):
             raise ValueError(f"mask_policy must be 'single', 'split' or 'both', got {mask_policy!r}")
@@ -317,6 +318,7 @@ class ModularityBenchmark:
         self.modes = tuple(modes)
         self.bias_mode: BiasMode = bias_mode
         self.seed = seed
+        self.ablate_norm = bool(ablate_norm)  # see MaskApplier(ablate_norm=...)
 
     def evaluate_mask(
         self,
@@ -361,7 +363,14 @@ class ModularityBenchmark:
         for mode in self.modes:
             try:
                 mode_mask = ablate if mode in ABLATE_MODES else mask
-                applier = MaskApplier(model, mode_mask, mode=mode, bias_mode=resolved_bias_mode, seed=self.seed)
+                applier = MaskApplier(
+                    model,
+                    mode_mask,
+                    mode=mode,
+                    bias_mode=resolved_bias_mode,
+                    seed=self.seed,
+                    ablate_norm=self.ablate_norm,
+                )
                 applier.__enter__()
             except ValueError as exc:
                 if mode != "complement_sampled":

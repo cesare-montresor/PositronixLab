@@ -346,6 +346,7 @@ class LayerSpace:
             activations,
             layer_type=layer_info.get("layer_type", "linear"),
             activation_fn=layer_info.get("activation", None),
+            pre_reduced=bool(layer_info.get("pre_reduced", False)),
         )
         return scores.detach().clone()
 
