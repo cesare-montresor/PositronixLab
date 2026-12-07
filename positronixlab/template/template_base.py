@@ -5,24 +5,42 @@ import os
 import warnings
 from collections.abc import Mapping, Sequence
 from enum import Enum
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import yaml
 
-try:
-    with warnings.catch_warnings():
-        warnings.filterwarnings("ignore", message=r".*torch\.jit\.script.*deprecated.*", category=FutureWarning)
-        warnings.filterwarnings("ignore", category=DeprecationWarning, module=r"^ax(\.|$)")
-        from ax.api.configs import (
-            ChoiceParameterConfig,
-            DerivedParameterConfig,
-            RangeParameterConfig,
-        )
-except ImportError as exc:
-    raise ImportError(
-        "positronixlab.template requires `ax-platform>=1.3`. "
-        "Install with: pip install 'positronixlab[hpo]'"
-    ) from exc
+if TYPE_CHECKING:
+    from ax.api.configs import (
+        ChoiceParameterConfig,
+        DerivedParameterConfig,
+        RangeParameterConfig,
+    )
+
+    ParameterConfig = RangeParameterConfig | ChoiceParameterConfig | DerivedParameterConfig
+
+
+def _ax_parameter_configs() -> tuple[Any, Any, Any]:
+    """Import Ax's parameter config classes on first use.
+
+    Ax (with BoTorch) takes seconds to import and logs on import. Building a template does not
+    need it, only ``to_parameter_configs`` does, so importing ``positronixlab.template`` stays
+    cheap in processes that never talk to Ax (e.g. every spawned pipeline worker).
+    """
+    try:
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore", message=r".*torch\.jit\.script.*deprecated.*", category=FutureWarning)
+            warnings.filterwarnings("ignore", category=DeprecationWarning, module=r"^ax(\.|$)")
+            from ax.api.configs import (
+                ChoiceParameterConfig,
+                DerivedParameterConfig,
+                RangeParameterConfig,
+            )
+    except ImportError as exc:
+        raise ImportError(
+            "TemplateBase.to_parameter_configs requires `ax-platform>=1.3`. "
+            "Install with: pip install 'positronixlab[hpo]'"
+        ) from exc
+    return RangeParameterConfig, ChoiceParameterConfig, DerivedParameterConfig
 
 
 class ParameterType(str, Enum):
@@ -30,13 +48,6 @@ class ParameterType(str, Enum):
     FLOAT = "float"
     STRING = "str"
     BOOL = "bool"
-
-
-ParameterConfig = (
-    RangeParameterConfig
-    | ChoiceParameterConfig
-    | DerivedParameterConfig
-)
 
 
 class TemplateBase:
@@ -185,6 +196,7 @@ class TemplateBase:
     # -------------------------------------------------------------------------
     def to_parameter_configs(self) -> list[ParameterConfig]:
         """Convert tunable/derived parameters into Ax 1.3 `*ParameterConfig` objects."""
+        RangeParameterConfig, ChoiceParameterConfig, DerivedParameterConfig = _ax_parameter_configs()
         configs: list[ParameterConfig] = []
 
         for name, spec in self.params.items():
