@@ -49,6 +49,7 @@ from positronixlab.spacemath.reducers import (
     reduce_seq_energy,
     reduce_seq_max,
     reduce_seq_mean,
+    reducer_used_kwargs,
     resolve_channel_reducer,
 )
 from positronixlab.spacemath.scoring import (
@@ -144,6 +145,7 @@ __all__ = [
     "reduce_conv_mean_abs",
     "reduce_conv_max",
     "reduce_conv_mean",
+    "reducer_used_kwargs",
     "resolve_channel_reducer",
     "reduce_seq_mean",
     "reduce_seq_max",

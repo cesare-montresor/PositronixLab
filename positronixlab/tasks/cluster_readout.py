@@ -242,6 +242,7 @@ def count_cluster_activity(
     activation_types: Mapping[str, str | None] | None = None,
     active_fn_by_layer: Mapping[str, ActiveFn] | None = None,
     keep_coactivation: bool = False,
+    tap_transform: Any = None,
 ) -> ClusterActivationCounts:
     """One pass per label over ``loaders_by_label``: count active clusters per layer.
 
@@ -253,6 +254,10 @@ def count_cluster_activity(
     output, as the embedding is with ``apply_activation``. Spatial maps are mean-pooled first.
     ``active_fn_by_layer`` overrides ``active_fn`` per layer. ``keep_coactivation`` also counts,
     per layer, the samples on which each pair of units is active together (``coactivation``).
+    ``tap_transform``: the ``ModelProbe`` capture transform giving (B, U) unit values (default
+    ``make_2d_reducer``); pass ``modularobserver.make_unit_capture(...)``'s transform so conv
+    channels are read as the embedding reads them (its activation types go in
+    ``activation_types``).
     """
     active_fn = active_fn or scorer_active_fn("quantile", 0.8)
     act_fns = {
@@ -310,7 +315,7 @@ def count_cluster_activity(
             model,
             mode="fx",
             target_layers=layers,
-            tap_transform=make_2d_reducer,
+            tap_transform=make_2d_reducer if tap_transform is None else tap_transform,
             backpressure=UnboundedPolicy(),
             async_drain=False,
             use_side_stream=False,
@@ -386,11 +391,13 @@ def calibrate_readout_for_retention(
     target_retention_ratio: float,
     thresholds: Iterable[float] | None = None,
     drop_layers: Iterable[str] = (),
+    ablate_norm: bool = False,
 ) -> tuple[dict[str, SubnetworkMask], dict[str, float]]:
     """Per label, the sparsest readout whose retained accuracy is >= ratio x base accuracy.
 
     Thresholds are tried from highest (sparsest) to lowest; if none reaches the target, the
     lowest is kept. ``drop_layers`` (e.g. the output layer) are removed from every mask.
+    ``ablate_norm``: see ``MaskApplier`` (also silence the BatchNorm channels of removed units).
     Returns ``(masks, chosen_threshold_per_label)``.
     """
     if thresholds is None:
@@ -412,7 +419,7 @@ def calibrate_readout_for_retention(
         target = float(target_retention_ratio) * float(eval_fn(model, loader))
         pick_t, pick_m = candidates[-1][0], candidates[-1][1][name]
         for t, per_label in candidates:
-            with MaskApplier(model, per_label[name], mode="retain"):
+            with MaskApplier(model, per_label[name], mode="retain", ablate_norm=ablate_norm):
                 acc = float(eval_fn(model, loader))
             if acc >= target:
                 pick_t, pick_m = t, per_label[name]

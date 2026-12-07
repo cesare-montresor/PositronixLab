@@ -326,11 +326,13 @@ def scorer_reducer_kwargs(
     cnn_locality_weight: float = 0.5,
     spatial_radius: int = 3,
     numerosity_gamma: float = 0.25,
+    gem_p: float = 3.0,
     eps: float = 1e-8,
     **_ignored: object,
 ) -> dict[str, float | int]:
     """Reducer keyword arguments derived from scorer settings, as ``activations_to_scores``
-    passes them (``locality_weight``, ``spatial_radius``, ``active_q``, ``gamma``, ``eps``).
+    passes them (``locality_weight``, ``spatial_radius``, ``active_q``, ``gamma``, ``gem_p``,
+    ``eps``).
     Extra scorer-only keys (``top_k_factor``, ``relu_zero_guard``...) are ignored, so a full
     scorer kwargs dict can be passed through."""
     return {
@@ -338,6 +340,7 @@ def scorer_reducer_kwargs(
         "spatial_radius": spatial_radius,
         "active_q": active_q,
         "gamma": numerosity_gamma,
+        "gem_p": gem_p,
         "eps": eps,
     }
 
@@ -354,6 +357,7 @@ def activations_to_scores(
     cnn_locality_weight: float = 0.5,
     spatial_radius: int = 3,
     numerosity_gamma: float = 0.25,
+    gem_p: float = 3.0,
     score_scale: float = 2.0,
     relu_zero_guard: bool = False,
     top_k_factor: float | None = None,
@@ -387,6 +391,7 @@ def activations_to_scores(
                 cnn_locality_weight=cnn_locality_weight,
                 spatial_radius=spatial_radius,
                 numerosity_gamma=numerosity_gamma,
+                gem_p=gem_p,
                 eps=eps,
             ),
         )
