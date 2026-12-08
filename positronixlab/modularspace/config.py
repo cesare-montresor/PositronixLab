@@ -22,7 +22,7 @@ class LayerSpaceConfig(BaseConfig):
     modular_space_scoring: str = "quantile"
     modular_space_reducer: str | None = None
     modular_space_apply_activation: bool = False
-    modular_space_weighting: str = "raw"
+    modular_space_weighting: str = "raw"  # | inv_freq | ema_freq | inv_freq_both | uniform | phi
     modular_space_contrast: str = "distance_log"  # + "spectral" | "xclr"
 
     # Composable loss weights (0.0 = skipped)

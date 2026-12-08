@@ -256,6 +256,7 @@ class LayerSpace:
         self.positions: dict[str, Tensor] = {}
         self.stats: dict[str, Tensor] = {}
         self.ema_freq: dict[str, Tensor] = {}
+        self._ema_seeded: set[str] = set()  # phi: the running rate starts at the first batch's
         self.optimizers: dict[str, torch.optim.Optimizer] = {}
         self.schedulers: dict[str, torch.optim.lr_scheduler.LRScheduler] = {}
 
@@ -307,7 +308,7 @@ class LayerSpace:
                 torch._dynamo.mark_static_address(stats)
                 self.stats[layer_id] = stats
 
-            if self.weight_method in ("ema_freq", "inv_freq_both"):
+            if self.weight_method in ("ema_freq", "inv_freq_both", "phi"):
                 ema = torch.full((num_cus,), 0.5, device=self.device)
                 torch._dynamo.mark_static_address(ema)
                 self.ema_freq[layer_id] = ema
@@ -408,7 +409,13 @@ class LayerSpace:
 
         ema = self.ema_freq.get(layer_id)
         if ema is not None:
-            stats_update_ema_(ema, scores, decay=self.freq_ema_decay)
+            if self.weight_method == "phi" and layer_id not in self._ema_seeded:
+                # Seed with the first batch: from 0.5, rare units would read as half-active
+                # (weight ~1 instead of sqrt((1-p)/p)) for the ~1/(1-decay) warm-up steps.
+                stats_update_ema_(ema, scores, decay=0.0)
+                self._ema_seeded.add(layer_id)
+            else:
+                stats_update_ema_(ema, scores, decay=self.freq_ema_decay)
 
         loss, metrics = self.compute_loss(
             positions,

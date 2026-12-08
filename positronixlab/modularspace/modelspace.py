@@ -65,7 +65,9 @@ class ModelSpaceConfig(BaseConfig):
     model_space_cluster_relu_zero_guard: bool = False
 
     # SpaceStep stages (same meaning as the layer-space modular_space_* fields)
-    model_space_weighting: str = "raw"  # "raw" | "uniform" (frequency weightings need running stats)
+    # "raw" | "uniform" | "phi" (chance-corrected, on-rates from the batch: slots come and go, so
+    # no running rate is kept). Frequency weightings (ema_freq, ...) need running stats: refused.
+    model_space_weighting: str = "raw"
     model_space_contrast: str = "distance_log"
     model_space_loss_global: float = 1.0
     model_space_loss_cluster: float = 1.0
@@ -101,7 +103,7 @@ class ModelSpaceConfig(BaseConfig):
 
 _PREFIX = "model_space_"
 _RENAMES = {"distance": "space_type", "contrast": "contrast_method", "weighting": "weight_method"}
-_WEIGHTINGS = ("raw", "uniform")
+_WEIGHTINGS = ("raw", "uniform", "phi")
 
 
 def model_space_step_spec(config: Any) -> SpaceStepSpec:

@@ -59,7 +59,7 @@ Eight named configurations covering the main space formulations:
 ### 3. `SpaceStep` & `SpaceStepSpec` (`space_step.py`)
 `SpaceStep` is a stateless, composable pipeline over generic unit tensors `positions: (U, D)` and `scores: (bs, U)` wired to `positronixlab.spacemath`:
 1. **Scoring (`spacemath.scoring.activations_to_scores`):** Reduces architecture-specific activations (e.g., `linear`, `conv_l2`, using `cnn_locality_weight` and `spatial_radius`) and maps them to `[-1, 1]` scores (`quantile`, `top_k`, `firing_row`, `firing_batch`, `zscore_row`, `zscore_batch`, `sign_preserving_row`, `sign_preserving_batch`, `softmax`; with `apply_activation`, on each layer's activation output as inferred by `modularobserver.infer_activation_types`), forwarding `score_scale` and `relu_zero_guard`.
-2. **Weighting (`spacemath.weighting`):** Produces `(w_on, w_off)` via `raw`, `inv_freq` (using running `stats`), `ema_freq` (using `ema_freq`), `inv_freq_both`, or `uniform`.
+2. **Weighting (`spacemath.weighting`):** Produces `(w_on, w_off)` via `raw`, `inv_freq` (using running `stats`), `ema_freq` (using `ema_freq`), `inv_freq_both`, `uniform`, or `phi` (chance-corrected; see `SPACEMATH_SYSTEM.md`).
 3. **Global contrast (`loss_global > 0`):** Runs registered contrast (`distance_log`, `distance_linear`, `softmax_ce`, `simclr`, `margin`) over all active unit slots (`mask_global_scope`).
 4. **Cluster contrast (`loss_cluster > 0` and `enable_cluster=True`):** When `clusters_labels` has `K >= 2` clusters, runs contrast within each cluster (`mask_cluster_membership`), splitting mixed clusters.
 5. **Auxiliary losses:**
@@ -78,7 +78,7 @@ Per-layer collapse guard and convergence detector for `LayerSpace`:
 - `is_frozen(layer_id)` reports whether a layer is frozen (collapsed or converged); `summary()` returns `collapsed_layers`, `collapse_rate`, `stopped_epoch_by_layer`, and `erank_by_layer`.
 
 ### 5. `LayerSpace` (`layerspace.py`)
-Manages per-layer `positions`, `optimizers`, optional `stats`, `ema_freq` (allocated when `weight_method` is `"ema_freq"` or `"inv_freq_both"`), `schedulers` (`CosineAnnealingLR` or `ExponentialLR`), and `early_stopper` (`SpaceEarlyStopper`). Tensors are marked with `torch._dynamo.mark_static_address` for `torch.compile` compatibility in `spacemath.contrast`.
+Manages per-layer `positions`, `optimizers`, optional `stats`, `ema_freq` (allocated when `weight_method` is `"ema_freq"`, `"inv_freq_both"` or `"phi"`; for `phi` it is seeded with the first batch's rates), `schedulers` (`CosineAnnealingLR` or `ExponentialLR`), and `early_stopper` (`SpaceEarlyStopper`). Tensors are marked with `torch._dynamo.mark_static_address` for `torch.compile` compatibility in `spacemath.contrast`.
 - Resolves parameters from `LayerSpaceConfig` (or compatible config) with optional keyword overrides in `__init__`, and sizes each layer's embedding dimension via `_resolve_layer_dim(num_cus)` (`"fixed"`, `"sqrt"`, or `"log2"`).
 - `get_space(layer_id)` returns the 4-tuple `(layer_info, positions, optimizer, stats)` (raising `ValueError` if `layer_id` is unknown).
 - `score_activations(layer_id, activations)` and `compute_loss(positions, scores, *, stats=None, ema_freq=None, clusters_labels=None, unit_mask=None, enable_cluster=True)` expose the decoupled scoring and loss stages directly.

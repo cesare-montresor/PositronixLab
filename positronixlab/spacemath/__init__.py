@@ -120,6 +120,7 @@ from positronixlab.spacemath.weighting import (
     weight_ema_freq,
     weight_inv_freq,
     weight_inv_freq_both,
+    weight_phi,
     weight_raw,
     weight_uniform,
 )
@@ -189,6 +190,7 @@ __all__ = [
     "weight_ema_freq",
     "weight_inv_freq_both",
     "weight_uniform",
+    "weight_phi",
     "split_active_group",
     "stats_update_",
     "stats_update_ema_",

@@ -195,12 +195,52 @@ def weight_uniform(
     return idxs_on.to(scores.dtype), idxs_off.to(scores.dtype)
 
 
+def weight_phi(
+    scores: Tensor,
+    *,
+    stats: Tensor | None = None,
+    freq: Tensor | None = None,
+    ema_freq: Tensor | None = None,
+    threshold: float = 0.0,
+    min_freq: float = 1e-3,
+    **kwargs,
+) -> tuple[Tensor, Tensor]:
+    """Chance-corrected (phi) weights: standardised on/off activity, split by sign.
+
+    With x_bi = 1[unit i on in sample b] and p_i its on-rate, z_bi = (x_bi - p_i) / sqrt(p_i (1 - p_i))
+    and mean_b z_bi z_bj = phi_ij, the phi correlation of units i and j (the statistic the
+    co-activation control clusters). Returns w_on = max(z, 0), w_off = max(-z, 0):
+
+    - on:  sqrt((1 - p) / p)  -> a rarely active unit that fires is informative; an always-on
+      unit gets ~0, so shared hubs no longer pull towards every module (raw and IDF weightings
+      keep them at full weight);
+    - off: sqrt(p / (1 - p))  -> a usually active unit that is silent is informative; a rare
+      unit being off carries ~0.
+
+    Pair terms: w_on^T w_on is the on/on part of phi's numerator (spectral, xclr), and the centre
+    contrasts attract on/on and repel on/off pairs, phi's positive and negative parts.
+    p_i: ``ema_freq`` (running rate), else ``freq``, else ``stats`` (cumulative counts), else the
+    batch rate. Clamped to [min_freq, 1 - min_freq].
+    """
+    idxs_on, _ = split_active_group(scores, threshold=threshold)
+    x = idxs_on.to(scores.dtype)
+    p = ema_freq if ema_freq is not None else freq
+    if p is None and stats is not None:
+        p = stats_activation_frequency(stats)
+    if p is None:
+        p = x.mean(dim=0)
+    p = p.detach().to(device=scores.device, dtype=scores.dtype).clamp(min_freq, 1.0 - min_freq)
+    z = (x - p) / torch.sqrt(p * (1.0 - p))
+    return z.clamp_min(0.0), (-z).clamp_min(0.0)
+
+
 WEIGHTERS: dict[str, Callable[..., tuple[Tensor, Tensor]]] = {
     "raw": weight_raw,
     "inv_freq": weight_inv_freq,
     "ema_freq": weight_ema_freq,
     "inv_freq_both": weight_inv_freq_both,
     "uniform": weight_uniform,
+    "phi": weight_phi,
 }
 
 
