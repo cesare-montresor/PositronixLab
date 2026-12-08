@@ -8,7 +8,7 @@ from typing import Any
 import numpy as np
 import torch
 import torch.nn.functional as F
-from torch.utils.data import Dataset, Subset
+from torch.utils.data import DataLoader, Dataset, Subset
 
 from positronixlab.utils.layers import unpack_batch
 
@@ -162,6 +162,18 @@ class FastTensorLoader:
                 break
 
 
+def _every_sample(dataloader: Any, batch_size: int) -> Any:
+    """``dataloader`` if it keeps every sample, else an ordered loader over its dataset that does.
+
+    Readers built with ``drop_last=True`` (the training default) would silently drop the
+    final partial batch of an evaluation set, or every batch when it is smaller than one.
+    """
+    dataset = getattr(dataloader, "dataset", None)
+    if dataset is None or not getattr(dataloader, "drop_last", False):
+        return dataloader
+    return DataLoader(dataset, batch_size=max(1, int(batch_size)), shuffle=False, drop_last=False)
+
+
 def make_fast_loader(
     dataloader: Any,
     *,
@@ -174,25 +186,31 @@ def make_fast_loader(
     subtask: str | None = None,
 ) -> Iterable[Any]:
     """Return a device-resident :class:`FastTensorLoader` if the dataset fits in
-    ``max_preload_mb``, otherwise return ``dataloader`` unchanged."""
+    ``max_preload_mb``, otherwise ``dataloader`` itself.
+
+    Every sample is kept: preloading materializes the whole dataset, and an unshuffled
+    (evaluation) loader that is not preloaded never drops a final partial batch. A shuffled
+    (training) loader that is not preloaded is returned unchanged, ``drop_last`` included.
+    """
+    fallback = dataloader if shuffle else _every_sample(dataloader, batch_size)
     if not preload_to_device:
-        return dataloader
+        return fallback
 
     dataset = getattr(dataloader, "dataset", None)
     if dataset is None:
-        return dataloader
+        return fallback
 
     xy = materialize_dataset_tensors(dataset)
     if xy is None:
         try:
             n = len(dataset)
         except Exception:
-            return dataloader
+            return fallback
         if n == 0 or n > 65536:
-            return dataloader
+            return fallback
         sample_x, sample_y = unpack_batch(dataset[0])
         if not isinstance(sample_x, torch.Tensor):
-            return dataloader
+            return fallback
         y_bytes = (
             sample_y.numel() * sample_y.element_size()
             if isinstance(sample_y, torch.Tensor)
@@ -200,9 +218,10 @@ def make_fast_loader(
         )
         est_bytes = n * (sample_x.numel() * sample_x.element_size() + y_bytes)
         if est_bytes > max_preload_mb * 1024 * 1024:
-            return dataloader
+            return fallback
         xs, ys = [], []
-        for batch in dataloader:
+        # Iterate without drop_last, or the final partial batch never reaches the tensors.
+        for batch in _every_sample(dataloader, getattr(dataloader, "batch_size", None) or batch_size):
             bx, by = unpack_batch(batch)
             xs.append(bx)
             ys.append(by if isinstance(by, torch.Tensor) else torch.as_tensor(by))
@@ -211,7 +230,7 @@ def make_fast_loader(
     x, y = xy
     total_bytes = x.numel() * x.element_size() + y.numel() * y.element_size()
     if total_bytes > max_preload_mb * 1024 * 1024:
-        return dataloader
+        return fallback
 
     return FastTensorLoader(
         x,

@@ -119,3 +119,19 @@ def test_materialize_applies_lazy_normalization() -> None:
     assert xy_cols is not None
     assert torch.allclose(xy_cols[0], torch.stack([cols_ds[i][0] for i in range(8)]))
     assert torch.equal(xy_cols[0][:, 2], x[:, 2])
+
+
+def test_make_fast_loader_keeps_every_sample_of_a_drop_last_reader() -> None:
+    """Evaluation must see the final partial batch, preloaded or not (generic datasets)."""
+    reader = DataLoader(_ScalarLabelDataset(n=21), batch_size=8, shuffle=False, drop_last=True)
+    assert sum(int(x.shape[0]) for x, _ in reader) == 16  # the trap: 5 samples dropped
+
+    def n_seen(**kwargs) -> int:
+        loader = make_fast_loader(reader, device="cpu", batch_size=8, **kwargs)
+        return sum(int(x.shape[0]) for x, _ in loader)
+
+    assert n_seen(shuffle=False, preload_to_device=True) == 21
+    assert n_seen(shuffle=False, preload_to_device=False) == 21
+    assert n_seen(shuffle=False, preload_to_device=True, max_preload_mb=0.0) == 21
+    # Training readers that are not preloaded keep their own drop_last.
+    assert make_fast_loader(reader, device="cpu", batch_size=8, shuffle=True, preload_to_device=False) is reader
