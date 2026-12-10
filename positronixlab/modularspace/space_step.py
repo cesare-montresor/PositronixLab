@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass, fields
 from typing import Any
@@ -10,13 +11,17 @@ from torch import Tensor, nn
 from positronixlab.spacemath.contrast import ContrastResult, get_contrast
 from positronixlab.spacemath.losses import (
     loss_batch_repulsion,
+    loss_between_clusters,
+    loss_euclidean_bound,
     loss_sigreg,
     loss_sigreg_centers,
     loss_sigreg_clusters,
+    loss_stimulus_reg,
     loss_uniformity,
     loss_uniformity_centers,
     loss_vicreg,
     loss_vicreg_centers,
+    loss_within_radius,
 )
 from positronixlab.spacemath.scoring import activations_to_scores
 from positronixlab.spacemath.space_type import SpaceType
@@ -71,6 +76,25 @@ class SpaceStepSpec:
     # Scope & auxiliary loss weights (0.0 = disabled)
     loss_global: float = 1.0
     loss_cluster: float = 1.0
+    # push weight of the cluster scope (None: loss_off): total = (on_g - loss_off off_g)
+    # + loss_cluster (on_c - loss_cluster_off off_c)
+    loss_cluster_off: float | None = None
+    # the active centre is a fixed point (stop-gradient) in centre-based contrasts
+    anchor: bool = False
+    # "bounded" contrast: inner horizon = rho x spacing s(K, D) (cluster scope: sd = rho s,
+    # horizon = rho^2 s)
+    bounded_rho: float = 0.25
+
+    # Regularisers by level (weight 0 or method "none" = off)
+    stimulus_reg: str = "none"  # none | sigreg_weak | sigreg_strong | susreg | bandlimited
+    loss_stimulus_reg: float = 0.0
+    between_reg: str = "none"  # none | bounded_push | sigreg_weak | uniformity
+    loss_between_reg: float = 0.0
+    within_reg: str = "none"  # none | radius_sigreg
+    loss_within_reg: float = 0.0
+    within_min_members: int = 8
+    within_sigreg_method: str = "weak"
+    loss_euclidean_bound: float = 0.0  # Euclidean geometry: SIGReg of positions to N(0, I)
     loss_batch: float = 0.0
     loss_sigreg: float = 1.0
     loss_vicreg: float = 0.0
@@ -152,6 +176,18 @@ _CONFIG_KEY_MAP: dict[str, str] = {
     "modular_space_repulsion_mode": "repulsion_mode",
     "modular_space_loss_global": "loss_global",
     "modular_space_loss_cluster": "loss_cluster",
+    "modular_space_loss_cluster_off": "loss_cluster_off",
+    "modular_space_anchor": "anchor",
+    "modular_space_bounded_rho": "bounded_rho",
+    "modular_space_stimulus_reg": "stimulus_reg",
+    "modular_space_loss_stimulus_reg": "loss_stimulus_reg",
+    "modular_space_between_reg": "between_reg",
+    "modular_space_loss_between_reg": "loss_between_reg",
+    "modular_space_within_reg": "within_reg",
+    "modular_space_loss_within_reg": "loss_within_reg",
+    "modular_space_within_min_members": "within_min_members",
+    "modular_space_within_sigreg_method": "within_sigreg_method",
+    "modular_space_loss_euclidean_bound": "loss_euclidean_bound",
     "modular_space_loss_batch": "loss_batch",
     "modular_space_loss_sigreg": "loss_sigreg",
     "modular_space_sigreg_method": "sigreg_method",
@@ -230,10 +266,15 @@ class SpaceStep:
         unit_mask: Tensor | None = None,
         enable_cluster: bool = True,
         progress: float | None = None,
+        n_clusters: int | None = None,
+        coherent: Tensor | None = None,
     ) -> tuple[Tensor, dict[str, Tensor]]:
         """
         Compute the composite loss and per-component metrics dict for one batch.
         ``progress`` (training progress in [0, 1]) drives the phi ramp (``phi_ramp``).
+        ``n_clusters``: clusters of the last clustering, for the spacing s(K, D) of the bounded
+        forces (default round(sqrt U)). ``coherent``: (U,) bool, members counted by the
+        within-cluster regulariser.
 
         Args:
             positions: (U, D) unit embeddings.
@@ -262,6 +303,11 @@ class SpaceStep:
         total_loss = zero
         metrics: dict[str, Tensor] = {}
 
+        from positronixlab.spacemath.forces import cluster_spacing
+
+        k_space = int(n_clusters) if n_clusters and n_clusters >= 2 else max(2, round(math.sqrt(num_units)))
+        spacing = cluster_spacing(k_space, positions.shape[1], self.space_type)
+        rho = float(s.bounded_rho)
         contrast_kwargs = dict(
             space_type=self.space_type,
             weight_on=s.loss_on,
@@ -269,7 +315,17 @@ class SpaceStep:
             tau=s.tau,
             margin=s.margin,
             eps=s.eps,
+            anchor=bool(s.anchor),
+            safe_distance=spacing,
+            horizon=rho * spacing,
         )
+        cluster_kwargs = {
+            **contrast_kwargs,
+            "weight_off": s.loss_off if s.loss_cluster_off is None else s.loss_cluster_off,
+            "safe_distance": rho * spacing,
+            "horizon": rho * rho * spacing,
+        }
+        metrics["space_spacing"] = positions.new_tensor(spacing)
 
         global_res: ContrastResult | None = None
         cluster_res: ContrastResult | None = None
@@ -294,7 +350,7 @@ class SpaceStep:
                 unit_mask=unit_mask,
             )
             if m_cluster is not None:
-                cluster_res = self._contrast_fn(positions, w_on, w_off, m_cluster, **contrast_kwargs)
+                cluster_res = self._contrast_fn(positions, w_on, w_off, m_cluster, **cluster_kwargs)
                 total_loss = total_loss + float(s.loss_cluster) * cluster_res.loss
                 metrics["loss_cluster"] = cluster_res.loss
                 metrics["frac_mixed_cluster"] = cluster_res.mixed.mean().detach()
@@ -428,6 +484,60 @@ class SpaceStep:
                 )
             total_loss = total_loss + float(s.loss_uniformity) * l_unif
             metrics["loss_uniformity"] = l_unif
+
+        # 7) Regularisers by level
+        cluster_labels = clusters_labels if enable_cluster else None
+        if s.loss_stimulus_reg > 0.0 and s.stimulus_reg != "none":
+            stim = global_res if global_res is not None else primary
+            l_stim = (
+                loss_stimulus_reg(
+                    stim.centers_on,
+                    stim.mixed,
+                    s.stimulus_reg,
+                    space_type=self.space_type,
+                    sketch_dim=s.sigreg_dim,
+                    degree=s.uniformity_degree,
+                    eps=s.eps,
+                )
+                if stim is not None
+                else zero
+            )
+            total_loss = total_loss + float(s.loss_stimulus_reg) * l_stim
+            metrics["loss_stimulus_reg"] = l_stim
+        if s.loss_between_reg > 0.0 and s.between_reg != "none":
+            l_between = loss_between_clusters(
+                positions,
+                cluster_labels,
+                s.between_reg,
+                space_type=self.space_type,
+                safe_distance=spacing,
+                sketch_dim=s.sigreg_dim,
+                kernel=s.uniformity_kernel,
+                t=s.uniformity_t,
+                degree=s.uniformity_degree,
+                eps=s.eps,
+            )
+            total_loss = total_loss + float(s.loss_between_reg) * l_between
+            metrics["loss_between_reg"] = l_between
+        if s.loss_within_reg > 0.0 and s.within_reg != "none":
+            l_within = loss_within_radius(
+                positions,
+                cluster_labels,
+                radius=rho * spacing,
+                coherent=coherent,
+                space_type=self.space_type,
+                method=s.within_sigreg_method,
+                min_members=s.within_min_members,
+                sketch_dim=s.sigreg_dim,
+                eps=s.eps,
+            )
+            total_loss = total_loss + float(s.loss_within_reg) * l_within
+            metrics["loss_within_reg"] = l_within
+        if s.loss_euclidean_bound > 0.0 and self.space_type == SpaceType.EUCLIDEAN:
+            pts = positions[unit_mask > 0] if unit_mask is not None else positions
+            l_bound = loss_euclidean_bound(pts, sketch_dim=s.sigreg_dim)
+            total_loss = total_loss + float(s.loss_euclidean_bound) * l_bound
+            metrics["loss_euclidean_bound"] = l_bound
 
         metrics["loss"] = total_loss
         return total_loss, metrics

@@ -50,7 +50,7 @@ class TemplateAtlasV2(TemplateBase):
         self.add_choice("modular_space_sigreg_dim", [32, 64, 128], "int")
 
         # Phase 2 HPO extensions
-        self.add_choice("modular_space_dim_rule", ["fixed", "sqrt", "log2"], "str")
+        self.add_choice("modular_space_dim_rule", ["fixed", "range", "sqrt", "log2"], "str")
         self.add_choice("modular_space_project_sphere", [True, False], "bool")
         self.add_choice("modular_space_lr_schedule", ["none", "cosine", "exp"], "str")
         self.add_choice("modular_space_early_stop", [True, False], "bool")

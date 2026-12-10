@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import math
 from collections.abc import Callable, Sequence
 
 import torch
+import torch.nn.functional as F
 from torch import Tensor
 
 from positronixlab.spacemath.sigreg import sigreg
@@ -10,6 +12,7 @@ from positronixlab.spacemath.space_type import (
     SpaceType,
     distance_elementwise,
     distance_pairwise,
+    space_is_cosine,
     space_normalize,
     space_sigreg_prepare,
 )
@@ -265,6 +268,149 @@ def loss_uniformity_centers(
     if active_mask.sum() <= 1:
         return centers.new_zeros(())
     return loss_uniformity(centers[active_mask], kernel=kernel, t=t, degree=degree, eps=eps)
+
+
+STIMULUS_REGS: tuple[str, ...] = ("none", "sigreg_weak", "sigreg_strong", "susreg", "bandlimited")
+BETWEEN_REGS: tuple[str, ...] = ("none", "bounded_push", "sigreg_weak", "uniformity")
+WITHIN_REGS: tuple[str, ...] = ("none", "radius_sigreg")
+
+
+def loss_stimulus_reg(
+    centers: Tensor,
+    mixed: Tensor,
+    method: str,
+    *,
+    space_type: str = SpaceType.COSINE,
+    sketch_dim: int = 64,
+    degree: int = 2,
+    eps: float = 1e-8,
+) -> Tensor:
+    """Stimulus level: spread the per-sample active centres (``centers`` (bs, K, D) where
+    ``mixed``). ``sigreg_weak`` / ``sigreg_strong``: SIGReg to N(0, I) (sphere: rescaled by
+    sqrt(D)); ``susreg``: SIGReg to the uniform sphere; ``bandlimited``: band-limited MMD to the
+    uniform sphere (degree ``degree``). ``none``: 0."""
+    key = str(method).strip().lower()
+    if key == "none":
+        return centers.new_zeros(())
+    if key in ("sigreg_weak", "sigreg_strong", "susreg"):
+        sig = {"sigreg_weak": "weak", "sigreg_strong": "strong", "susreg": "sphere"}[key]
+        return loss_sigreg_centers(centers, mixed, space_type=space_type, method=sig, sketch_dim=sketch_dim, eps=eps)
+    if key == "bandlimited":
+        return loss_uniformity_centers(centers, mixed, kernel="bandlimited", degree=degree, eps=eps)
+    raise ValueError(f"Unknown stimulus regulariser {method!r}; expected one of {STIMULUS_REGS}")
+
+
+def cluster_centroids(positions: Tensor, labels: Tensor, space_type: str = SpaceType.COSINE, eps: float = 1e-8) -> Tensor:
+    """(K, D) mean of each cluster's (normalised, on the sphere) positions, labels >= 0 in
+    increasing order; carries gradients, so moving a centroid moves its cluster rigidly."""
+    lab = torch.as_tensor(labels, device=positions.device).long().reshape(-1)
+    valid = lab >= 0
+    if not bool(valid.any()):
+        return positions.new_zeros(0, positions.shape[1])
+    x = space_normalize(positions, space_type=space_type, eps=eps)[valid]
+    _, inv, counts = torch.unique(lab[valid], return_inverse=True, return_counts=True)
+    sums = x.new_zeros(int(counts.numel()), x.shape[1]).index_add(0, inv, x)
+    return sums / counts.to(x.dtype).unsqueeze(1)
+
+
+def loss_between_clusters(
+    positions: Tensor,
+    labels: Tensor | None,
+    method: str,
+    *,
+    space_type: str = SpaceType.COSINE,
+    safe_distance: float = 1.0,
+    sketch_dim: int = 64,
+    kernel: str = "gaussian",
+    t: float | None = None,
+    degree: int = 2,
+    eps: float = 1e-8,
+) -> Tensor:
+    """Between clusters: spread the cluster centroids. ``bounded_push``: Thomson-like bounded
+    push at ``safe_distance`` (``spacemath.forces.centroid_push``); ``sigreg_weak``: SIGReg
+    (covariance) on the centroids; ``uniformity``: kernel uniformity of the centroids on the
+    sphere. 0 with fewer than two clusters or ``none``."""
+    key = str(method).strip().lower()
+    if key == "none" or labels is None:
+        return positions.new_zeros(())
+    cents = cluster_centroids(positions, labels, space_type=space_type, eps=eps)
+    if cents.shape[0] < 2:
+        return positions.new_zeros(())
+    if key == "bounded_push":
+        from positronixlab.spacemath.forces import centroid_push
+
+        return centroid_push(cents, safe_distance, space_type, eps=eps)
+    if key == "sigreg_weak":
+        return loss_sigreg(cents, space_type=space_type, method="weak", sketch_dim=sketch_dim, eps=eps)
+    if key == "uniformity":
+        return loss_uniformity(cents, kernel=kernel, t=t, degree=degree, eps=eps)
+    raise ValueError(f"Unknown between-cluster regulariser {method!r}; expected one of {BETWEEN_REGS}")
+
+
+def _tangent_basis(mu: Tensor) -> Tensor:
+    """(D, D - 1) orthonormal basis of the tangent space of the unit sphere at ``mu`` (D,)."""
+    d = mu.shape[0]
+    m = torch.cat([mu.unsqueeze(1), torch.eye(d, device=mu.device, dtype=mu.dtype)], dim=1)
+    q, _ = torch.linalg.qr(m)
+    return q[:, 1:d]
+
+
+def loss_within_radius(
+    positions: Tensor,
+    labels: Tensor | None,
+    *,
+    radius: float,
+    coherent: Tensor | None = None,
+    space_type: str = SpaceType.COSINE,
+    method: str = "weak",
+    min_members: int = 8,
+    sketch_dim: int = 64,
+    eps: float = 1e-8,
+) -> Tensor:
+    """Within clusters: each cluster's (coherent) members as an isotropic Gaussian of radius
+    ``radius`` around their mean (SIGReg ``method`` to N(0, I) of the scaled residuals).
+
+    Residuals live in the tangent space at the mean direction on the sphere (D - 1 dims), in
+    R^D otherwise, and are scaled by sqrt(dims) / radius, so the typical distance from the
+    centre is ``radius``: the cluster neither collapses to a point nor spreads past its share of
+    the space. Members: ``labels == k`` and ``coherent`` (units that are on when their cluster is
+    active); clusters with fewer than ``min_members`` are skipped. Before the first clustering
+    (no valid label): plain SIGReg on all positions. Mean over clusters; 0 if none qualifies.
+    """
+    if labels is None or not bool((torch.as_tensor(labels) >= 0).any()):
+        return loss_sigreg(positions, space_type=space_type, method=method, sketch_dim=sketch_dim, eps=eps)
+    lab = torch.as_tensor(labels, device=positions.device).long().reshape(-1)
+    keep = lab >= 0
+    if coherent is not None:
+        keep = keep & coherent.to(device=positions.device, dtype=torch.bool).reshape(-1)
+    use_cosine = space_is_cosine(space_type)
+    x_all = space_normalize(positions, space_type=space_type, eps=eps)
+    r = max(float(radius), 1e-6)
+    terms: list[Tensor] = []
+    for k in torch.unique(lab[keep]).tolist():
+        members = keep & (lab == k)
+        n_k = int(members.sum())
+        if n_k < max(2, int(min_members)):
+            continue
+        x = x_all[members]
+        mu = x.mean(dim=0)
+        if use_cosine:
+            mu_dir = F.normalize(mu, dim=0, eps=eps)
+            z = x @ _tangent_basis(mu_dir.detach())
+            z = z - z.mean(dim=0, keepdim=True)
+        else:
+            z = x - mu
+        z = z * (math.sqrt(z.shape[1]) / r)
+        terms.append(sigreg(z, sketch_dim=int(sketch_dim), method=str(method)))
+    if not terms:
+        return positions.new_zeros(())
+    return torch.stack(terms).mean()
+
+
+def loss_euclidean_bound(positions: Tensor, *, sketch_dim: int = 64) -> Tensor:
+    """Euclidean geometry only: SIGReg (strong, Epps-Pulley) of the unit positions to N(0, I),
+    which fixes the scale of the space both ways (no collapse, no runaway repulsion)."""
+    return sigreg(positions, sketch_dim=int(sketch_dim), method="strong")
 
 
 def loss_layer_alignment(

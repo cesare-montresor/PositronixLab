@@ -43,7 +43,7 @@ class LayerSpaceConfig(BaseConfig):
     modular_space_spatial_radius: int = 3
 
     # Per-layer space sizing
-    modular_space_dim_rule: str = "fixed"  # "fixed" | "sqrt" | "log2"
+    modular_space_dim_rule: str = "fixed"  # "fixed" | "range" | "sqrt" | "log2"
     modular_space_dim_factor: float = 1.0
     modular_space_dim_min: int = 4
     modular_space_dim_max: int = 32
@@ -95,6 +95,30 @@ class LayerSpaceConfig(BaseConfig):
     modular_space_lr_schedule: str = "none"  # "none" | "cosine" | "exp"
     modular_space_lr_gamma: float = 0.9
     modular_space_lr_scale_by_dim: bool = False
+
+    # Space size: dim_rule "range" -> d = round(d_min (d_max / d_min)^t), d_min = max(4, ceil(log2 n)),
+    # d_max = min(n - 1, ceil(2 sqrt n)), t = modular_space_dim_t in [0, 1]
+    modular_space_dim_t: float = 0.5
+    # lr rule: "fixed" (lr as given) | "coordinate" (lr x coordinate scale: sphere lr / sqrt(D),
+    # Euclidean N(0, I) lr)
+    modular_space_lr_rule: str = "fixed"
+
+    # Forces and regularisers by level (spacemath.forces / losses; 0 or "none" = off)
+    modular_space_loss_cluster_off: float | None = None  # None: modular_space_loss_off
+    modular_space_anchor: bool = False
+    modular_space_bounded_rho: float = 0.25
+    modular_space_stimulus_reg: str = "none"  # none | sigreg_weak | sigreg_strong | susreg | bandlimited
+    modular_space_loss_stimulus_reg: float = 0.0
+    modular_space_between_reg: str = "none"  # none | bounded_push | sigreg_weak | uniformity
+    modular_space_loss_between_reg: float = 0.0
+    modular_space_within_reg: str = "none"  # none | radius_sigreg
+    modular_space_loss_within_reg: float = 0.0
+    modular_space_within_min_members: int = 8
+    modular_space_within_sigreg_method: str = "weak"
+    # coherent member: P(unit on | its cluster active) >= this; a cluster is active on a sample
+    # when at least this fraction of its units is on (as the readout's cluster_active_fraction)
+    modular_space_within_active_fraction: float = 0.5
+    modular_space_loss_euclidean_bound: float = 0.0
 
     # Collapse early stopping
     modular_space_early_stop: bool = False

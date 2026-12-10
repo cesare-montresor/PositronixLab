@@ -62,6 +62,7 @@ def _distance_contrast_core(
     weight_on: float,
     weight_off: float,
     eps: float,
+    anchor: bool = False,
 ) -> ContrastResult:
     """Compiled static-shape core for distance-based on/off contrast."""
     pos = F.normalize(positions, dim=-1, eps=eps) if use_cosine else positions
@@ -69,7 +70,8 @@ def _distance_contrast_core(
         pos, w_on, w_off, scope_mask, eps=eps
     )
     space = SpaceType.COSINE if use_cosine else SpaceType.EUCLIDEAN
-    d = distance_pairwise(centers_on, pos, space_type=space, eps=eps)  # (bs, K, U)
+    ref = centers_on.detach() if anchor else centers_on
+    d = distance_pairwise(ref, pos, space_type=space, eps=eps)  # (bs, K, U)
 
     dist_on = (w_on_norm * d).sum(dim=-1)
     dist_off = (w_off_norm * d).sum(dim=-1)
@@ -99,10 +101,12 @@ def contrast_distance_log(
     weight_on: float = 1.0,
     weight_off: float = 1.0,
     eps: float = 1e-8,
+    anchor: bool = False,
     **kwargs,
 ) -> ContrastResult:
     """
-    Vectorized distance-based on/off contrast with log damping:
+    Vectorized distance-based on/off contrast with log damping (``anchor``: the active centre
+    is a fixed point, stop-gradient, so the push moves only inactive units):
       loss = weight_on * log(1 + d_on) - weight_off * log(1 + d_off)
     """
     return _distance_contrast_core(
@@ -115,6 +119,7 @@ def contrast_distance_log(
         float(weight_on),
         float(weight_off),
         float(eps),
+        bool(anchor),
     )
 
 
@@ -128,10 +133,11 @@ def contrast_distance_linear(
     weight_on: float = 1.0,
     weight_off: float = 1.0,
     eps: float = 1e-8,
+    anchor: bool = False,
     **kwargs,
 ) -> ContrastResult:
     """
-    Vectorized distance-based on/off contrast without log damping:
+    Vectorized distance-based on/off contrast without log damping (``anchor`` as above):
       loss = weight_on * d_on - weight_off * d_off
     """
     return _distance_contrast_core(
@@ -144,6 +150,7 @@ def contrast_distance_linear(
         float(weight_on),
         float(weight_off),
         float(eps),
+        bool(anchor),
     )
 
 
@@ -156,6 +163,7 @@ def _softmax_ce_contrast_core(
     use_cosine: bool,
     tau: float,
     eps: float,
+    anchor: bool = False,
 ) -> ContrastResult:
     """Compiled static-shape core for temperature-scaled softmax cross-entropy contrast."""
     space = SpaceType.COSINE if use_cosine else SpaceType.EUCLIDEAN
@@ -163,14 +171,15 @@ def _softmax_ce_contrast_core(
     q, w_off_norm, centers_on, centers_off, mixed = _scoped_weights_and_centers(
         P, w_on, w_off, scope_mask, eps=eps
     )
+    ref = centers_on.detach() if anchor else centers_on
 
     if use_cosine:
-        C = F.normalize(centers_on, p=2, dim=-1, eps=eps)
+        C = F.normalize(ref, p=2, dim=-1, eps=eps)
         logits = torch.matmul(C, P.T) / tau
     else:
         d2 = (
-            centers_on.pow(2).sum(dim=-1, keepdim=True)
-            - 2.0 * torch.matmul(centers_on, P.T)
+            ref.pow(2).sum(dim=-1, keepdim=True)
+            - 2.0 * torch.matmul(ref, P.T)
             + P.pow(2).sum(dim=-1)
         )
         logits = -d2.clamp_min(0.0) / tau
@@ -194,11 +203,13 @@ def contrast_softmax_ce(
     space_type: str = SpaceType.COSINE,
     tau: float = 0.1,
     eps: float = 1e-8,
+    anchor: bool = False,
     **kwargs,
 ) -> ContrastResult:
     """
     Temperature-scaled softmax cross-entropy contrast per scope:
     pulls active units toward their scope center while pushing inactive units in the scope away.
+    ``anchor``: the centre is a fixed prototype (stop-gradient).
     """
     return _softmax_ce_contrast_core(
         positions,
@@ -208,6 +219,7 @@ def contrast_softmax_ce(
         space_is_cosine(space_type),
         float(tau),
         float(eps),
+        bool(anchor),
     )
 
 
@@ -220,6 +232,7 @@ def _simclr_contrast_core(
     use_cosine: bool,
     tau: float,
     eps: float,
+    anchor: bool = False,
 ) -> ContrastResult:
     """Compiled static-shape core for temperature-scaled NT-Xent (SimCLR) contrast."""
     space = SpaceType.COSINE if use_cosine else SpaceType.EUCLIDEAN
@@ -227,22 +240,24 @@ def _simclr_contrast_core(
     q_on, q_off, centers_on, centers_off, mixed = _scoped_weights_and_centers(
         P, w_on, w_off, scope_mask, eps=eps
     )
+    ref_on = centers_on.detach() if anchor else centers_on
+    ref_off = centers_off.detach() if anchor else centers_off
 
     if use_cosine:
-        C_on = F.normalize(centers_on, p=2, dim=-1, eps=eps)
+        C_on = F.normalize(ref_on, p=2, dim=-1, eps=eps)
         sim_pos = torch.matmul(C_on, P.T) / tau  # (bs, K, U)
-        C_off = F.normalize(centers_off, p=2, dim=-1, eps=eps)
+        C_off = F.normalize(ref_off, p=2, dim=-1, eps=eps)
         sim_neg = torch.matmul(C_off, P.T) / tau
     else:
         d2_on = (
-            centers_on.pow(2).sum(dim=-1, keepdim=True)
-            - 2.0 * torch.matmul(centers_on, P.T)
+            ref_on.pow(2).sum(dim=-1, keepdim=True)
+            - 2.0 * torch.matmul(ref_on, P.T)
             + P.pow(2).sum(dim=-1)
         )
         sim_pos = -d2_on.clamp_min(0.0) / tau
         d2_off = (
-            centers_off.pow(2).sum(dim=-1, keepdim=True)
-            - 2.0 * torch.matmul(centers_off, P.T)
+            ref_off.pow(2).sum(dim=-1, keepdim=True)
+            - 2.0 * torch.matmul(ref_off, P.T)
             + P.pow(2).sum(dim=-1)
         )
         sim_neg = -d2_off.clamp_min(0.0) / tau
@@ -274,9 +289,11 @@ def contrast_simclr(
     space_type: str = SpaceType.COSINE,
     tau: float = 0.1,
     eps: float = 1e-8,
+    anchor: bool = False,
     **kwargs,
 ) -> ContrastResult:
-    """Symmetric NT-Xent (SimCLR-style) contrast pulling active/inactive units to their centers."""
+    """Symmetric NT-Xent (SimCLR-style) contrast pulling active/inactive units to their centers
+    (``anchor``: both centres are fixed prototypes, stop-gradient)."""
     return _simclr_contrast_core(
         positions,
         w_on,
@@ -285,6 +302,7 @@ def contrast_simclr(
         space_is_cosine(space_type),
         float(tau),
         float(eps),
+        bool(anchor),
     )
 
 
@@ -299,6 +317,7 @@ def _margin_contrast_core(
     weight_on: float,
     weight_off: float,
     eps: float,
+    anchor: bool = False,
 ) -> ContrastResult:
     """Compiled static-shape core for bounded hinge/triplet margin contrast."""
     pos = F.normalize(positions, dim=-1, eps=eps) if use_cosine else positions
@@ -306,7 +325,8 @@ def _margin_contrast_core(
         pos, w_on, w_off, scope_mask, eps=eps
     )
     space = SpaceType.COSINE if use_cosine else SpaceType.EUCLIDEAN
-    d = distance_pairwise(centers_on, pos, space_type=space, eps=eps)  # (bs, K, U)
+    ref = centers_on.detach() if anchor else centers_on
+    d = distance_pairwise(ref, pos, space_type=space, eps=eps)  # (bs, K, U)
 
     dist_on = (w_on_norm * d).sum(dim=-1)
     dist_off = (w_off_norm * d).sum(dim=-1)
@@ -330,9 +350,11 @@ def contrast_margin(
     weight_on: float = 1.0,
     weight_off: float = 1.0,
     eps: float = 1e-8,
+    anchor: bool = False,
     **kwargs,
 ) -> ContrastResult:
-    """Bounded hinge/triplet margin contrast preventing unbounded repulsion in Euclidean space."""
+    """Bounded hinge/triplet margin contrast preventing unbounded repulsion in Euclidean space
+    (``anchor``: the active centre is a fixed point)."""
     return _margin_contrast_core(
         positions,
         w_on,
@@ -343,6 +365,7 @@ def contrast_margin(
         float(weight_on),
         float(weight_off),
         float(eps),
+        bool(anchor),
     )
 
 
@@ -513,8 +536,13 @@ CONTRASTS: dict[str, Callable[..., ContrastResult]] = {
 
 
 def get_contrast(name: str) -> Callable[..., ContrastResult]:
-    """Look up a contrastive step function by name from `CONTRASTS`."""
+    """Look up a contrastive step function by name from `CONTRASTS` (``"bounded"``:
+    ``spacemath.forces.contrast_bounded``, registered on first use: it imports this module)."""
     key = str(name).strip().lower()
+    if key == "bounded" and key not in CONTRASTS:
+        from positronixlab.spacemath.forces import contrast_bounded
+
+        CONTRASTS["bounded"] = contrast_bounded
     if key not in CONTRASTS:
         raise KeyError(f"Unknown contrast '{name}'. Available: {sorted(CONTRASTS)}")
     return CONTRASTS[key]

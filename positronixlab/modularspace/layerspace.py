@@ -138,6 +138,31 @@ class LayerSpace:
         self.signed_power = bool(getattr(config, "modular_space_signed_power", False))
         self.scale_ema_decay = float(getattr(config, "modular_space_scale_ema_decay", 0.99))
         self.phi_ramp = bool(getattr(config, "modular_space_phi_ramp", False))
+        self.dim_t = float(getattr(config, "modular_space_dim_t", 0.5))
+        self.lr_rule = str(getattr(config, "modular_space_lr_rule", "fixed")).strip().lower()
+        if self.lr_rule not in ("fixed", "coordinate"):
+            raise ValueError(f"Unknown modular_space_lr_rule {self.lr_rule!r}. Expected 'fixed' or 'coordinate'.")
+        self.within_active_fraction = float(getattr(config, "modular_space_within_active_fraction", 0.5))
+        def _cfg(name: str, default: Any) -> Any:
+            return getattr(config, f"modular_space_{name}", default)
+
+        lco = _cfg("loss_cluster_off", None)
+        level: dict[str, Any] = {
+            "loss_cluster_off": None if lco is None else float(lco),
+            "anchor": bool(_cfg("anchor", False)),
+            "bounded_rho": float(_cfg("bounded_rho", 0.25)),
+            "stimulus_reg": str(_cfg("stimulus_reg", "none")),
+            "loss_stimulus_reg": float(_cfg("loss_stimulus_reg", 0.0)),
+            "between_reg": str(_cfg("between_reg", "none")),
+            "loss_between_reg": float(_cfg("loss_between_reg", 0.0)),
+            "within_reg": str(_cfg("within_reg", "none")),
+            "loss_within_reg": float(_cfg("loss_within_reg", 0.0)),
+            "within_min_members": int(_cfg("within_min_members", 8)),
+            "within_sigreg_method": str(_cfg("within_sigreg_method", "weak")),
+            "loss_euclidean_bound": float(_cfg("loss_euclidean_bound", 0.0)),
+        }
+        # coherent members are tracked only when the within-cluster regulariser is on
+        self.track_coherence = level["within_reg"] != "none" and level["loss_within_reg"] > 0.0
 
         # Weighting stage
         self.weight_method = str(_pick(weight_method, "modular_space_weighting", "raw")).strip().lower()
@@ -227,6 +252,7 @@ class LayerSpace:
             freq_alpha=self.freq_alpha,
             freq_ema_decay=self.freq_ema_decay,
             phi_ramp=self.phi_ramp,
+            **level,
             contrast_method=self.contrast_method,
             loss_on=self.loss_on,
             loss_off=self.loss_off,
@@ -269,6 +295,12 @@ class LayerSpace:
         self._space_epochs = max(1, int(getattr(config, "space_epochs", 1)))
         self._batches_this_epoch: dict[str, int] = {}
         self._batches_per_epoch: dict[str, int] = {}
+        # cluster state per layer: labels in use, their cluster count, and the running
+        # P(unit on | its cluster active) (coherent members of the within-cluster regulariser)
+        self._labels: dict[str, Tensor] = {}
+        self._n_clusters: dict[str, int] = {}
+        self._coh_num: dict[str, Tensor] = {}
+        self._coh_den: dict[str, Tensor] = {}
         self.optimizers: dict[str, torch.optim.Optimizer] = {}
         self.schedulers: dict[str, torch.optim.lr_scheduler.LRScheduler] = {}
 
@@ -279,6 +311,8 @@ class LayerSpace:
         """Compute embedding dimension for a layer based on `dim_rule`."""
         if self.dim_rule == "fixed":
             return int(self.config.modular_space_size)
+        if self.dim_rule == "range":
+            return dim_from_range(num_cus, self.dim_t)
         if self.dim_rule == "sqrt":
             raw = round(self.dim_factor * math.sqrt(max(1, num_cus)))
             return max(self.dim_min, min(self.dim_max, int(raw)))
@@ -286,7 +320,7 @@ class LayerSpace:
             raw = round(self.dim_factor * math.log2(max(2, num_cus)))
             return max(self.dim_min, min(self.dim_max, int(raw)))
         raise ValueError(
-            f"Unknown modular_space_dim_rule '{self.dim_rule}'. Expected 'fixed', 'sqrt', or 'log2'."
+            f"Unknown modular_space_dim_rule '{self.dim_rule}'. Expected 'fixed', 'range', 'sqrt', or 'log2'."
         )
 
     def _init_layers(self) -> None:
@@ -306,12 +340,10 @@ class LayerSpace:
             num_cus = int(layer_info["out_units"])
             dim = self._resolve_layer_dim(num_cus)
 
-            positions = torch.randn(
-                num_cus,
-                dim,
-                device=self.device,
-                requires_grad=True,
-            )
+            positions = torch.randn(num_cus, dim, device=self.device)
+            if self.project_sphere and self.space_type == SpaceType.COSINE:
+                positions = F.normalize(positions, p=2, dim=-1, eps=self.eps)
+            positions.requires_grad_(True)
             torch._dynamo.mark_static_address(positions)
             self.positions[layer_id] = positions
 
@@ -325,7 +357,13 @@ class LayerSpace:
                 torch._dynamo.mark_static_address(ema)
                 self.ema_freq[layer_id] = ema
 
-            layer_lr = base_lr / math.sqrt(max(1, dim)) if self.lr_scale_by_dim else base_lr
+            # "coordinate": lr in units of a coordinate's scale (1/sqrt(D) on the unit sphere,
+            # 1 for N(0, I) Euclidean positions); lr_scale_by_dim is the legacy form
+            on_sphere = self.space_type == SpaceType.COSINE
+            if self.lr_rule == "coordinate":
+                layer_lr = base_lr / math.sqrt(max(1, dim)) if on_sphere else base_lr
+            else:
+                layer_lr = base_lr / math.sqrt(max(1, dim)) if self.lr_scale_by_dim else base_lr
             optimizer = torch.optim.Adam((positions,), lr=layer_lr)
             self.optimizers[layer_id] = optimizer
 
@@ -394,6 +432,8 @@ class LayerSpace:
         unit_mask: Tensor | None = None,
         enable_cluster: bool = True,
         progress: float | None = None,
+        n_clusters: int | None = None,
+        coherent: Tensor | None = None,
     ) -> tuple[Tensor, dict[str, Tensor]]:
         """Conditionally compute all enabled contrast and auxiliary loss terms."""
         return self._step.compute_loss(
@@ -405,7 +445,55 @@ class LayerSpace:
             unit_mask=unit_mask,
             enable_cluster=enable_cluster,
             progress=progress,
+            n_clusters=n_clusters,
+            coherent=coherent,
         )
+
+    def _cluster_state(self, layer_id: str, labels: Tensor | None, scores: Tensor) -> tuple[int | None, Tensor | None]:
+        """Cluster count of ``labels`` and the coherent members (see ``update_coherence``),
+        refreshed when the labels change."""
+        if labels is None:
+            return None, None
+        lab = torch.as_tensor(labels, device=scores.device).long().reshape(-1)
+        prev = self._labels.get(layer_id)
+        if prev is None or prev.shape != lab.shape or not torch.equal(prev, lab):
+            self._labels[layer_id] = lab.clone()
+            valid = lab[lab >= 0]
+            self._n_clusters[layer_id] = int(valid.unique().numel()) if valid.numel() else 0
+            self._coh_num.pop(layer_id, None)
+            self._coh_den.pop(layer_id, None)
+        n_clusters = self._n_clusters[layer_id] or None
+        if not self.track_coherence or n_clusters is None:
+            return n_clusters, None
+        return n_clusters, self.update_coherence(layer_id, lab, scores)
+
+    def update_coherence(self, layer_id: str, labels: Tensor, scores: Tensor) -> Tensor:
+        """Accumulate, per unit, P(on | its cluster active) since the labels last changed and
+        return the coherent units (P >= ``within_active_fraction``; units whose cluster was never
+        active count as coherent). Per sample: a unit is on when its score is > 0; a cluster is
+        active when at least ``within_active_fraction`` of its units are on."""
+        with torch.no_grad():
+            on = (scores.detach() > 0).float()  # (B, U)
+            keep = labels >= 0
+            k = int(labels.max().item()) + 1 if bool(keep.any()) else 0
+            num = self._coh_num.get(layer_id)
+            den = self._coh_den.get(layer_id)
+            if num is None or den is None:
+                num = torch.zeros(labels.numel(), device=scores.device)
+                den = torch.zeros(labels.numel(), device=scores.device)
+            if k > 0:
+                idx = labels.clamp_min(0)
+                onehot = F.one_hot(idx, k).float() * keep.unsqueeze(-1).float()  # (U, K)
+                size = onehot.sum(0).clamp_min(1.0)
+                frac = on @ onehot / size  # (B, K)
+                active = (frac >= self.within_active_fraction).float() * (onehot.sum(0) > 0).float()
+                unit_active = active @ onehot.T  # (B, U): the unit's cluster is active
+                num = num + (on * unit_active).sum(0)
+                den = den + unit_active.sum(0)
+            self._coh_num[layer_id] = num
+            self._coh_den[layer_id] = den
+            rate = torch.where(den > 0, num / den.clamp_min(1.0), torch.ones_like(num))
+            return rate >= self.within_active_fraction
 
     def progress(self, layer_id: str) -> float:
         """Training progress of ``layer_id`` in [0, 1]: (epoch + fraction of the epoch done) /
@@ -440,6 +528,7 @@ class LayerSpace:
             else:
                 stats_update_ema_(ema, scores, decay=batch_decay(self.freq_ema_decay, scores.shape[0]))
 
+        n_clusters, coherent = self._cluster_state(layer_id, clusters_labels, scores)
         loss, metrics = self.compute_loss(
             positions,
             scores,
@@ -449,6 +538,8 @@ class LayerSpace:
             unit_mask=unit_mask,
             enable_cluster=self._cluster_enabled_for_layer(layer_id),
             progress=self.progress(layer_id),
+            n_clusters=n_clusters,
+            coherent=coherent,
         )
         self._batches_this_epoch[layer_id] = self._batches_this_epoch.get(layer_id, 0) + 1
 
@@ -505,6 +596,19 @@ class LayerSpace:
                     positions.copy_(decision.restored_positions.to(device=positions.device, dtype=positions.dtype))
             decisions[layer_id] = decision
         return decisions
+
+
+def dim_from_range(n_units: int, t: float) -> int:
+    """Space size for a layer of ``n_units``: geometric interpolation, by ``t`` in [0, 1], between
+    d_min = max(4, ceil(log2 n)) and d_max = min(n - 1, ceil(2 sqrt n)) (d_max when the range
+    is empty, as for very small layers)."""
+    n = max(2, int(n_units))
+    d_min = max(4, math.ceil(math.log2(n)))
+    d_max = max(1, min(n - 1, math.ceil(2.0 * math.sqrt(n))))
+    if d_max < d_min:
+        return d_max
+    t = min(1.0, max(0.0, float(t)))
+    return int(round(d_min * (d_max / d_min) ** t))
 
 
 def _metrics_to_host(loss: Tensor, metrics: dict[str, Tensor]) -> tuple[float, dict[str, Any]]:
