@@ -13,12 +13,24 @@ From the pairwise counts ``C[i, j]`` (samples on which units i and j are both ac
   superposition, Elhage et al. 2022), which a hard one-module-per-unit partition misplaces.
 - ``mask_set_iou``: mean IoU between two sets of per-label masks, e.g. the readout at the
   configured activity rule vs at half / twice as many active units (stability across K).
+
+Label-free modularity of a partition (the unsupervised score, ``11_phase2_review_plan`` §1.7):
+
+- ``newman_modularity``: Newman's Q of a partition on a weighted graph (Newman 2006),
+  units labelled -1 left out; ``layer_modularity`` builds the graph from co-activation counts:
+  ``"phi"`` (``coactivation_affinity``: rate-invariant, so frequent and rare modules can both
+  score) or ``"jaccard"`` (overlap of on-sets, no chance correction; cross-check).
+- ``cluster_coherence``: per cluster and sample, the fraction a_k(x) of its units that are on;
+  coherence 4 (a_k(x) - 1/2)^2 is 1 when the cluster fires all-or-nothing, 0 at half.
+- ``cluster_coactivation_map``: phi between clusters of every layer from their per-sample
+  activity, with an average-linkage dendrogram over 1 - phi (higher-level modules).
 """
 
 from __future__ import annotations
 
 import math
 from collections.abc import Mapping
+from typing import Any, Literal
 
 import torch
 
@@ -134,4 +146,121 @@ def coactivation_partition(
     return clusterer.fit_predict(emb).cpu().long()
 
 
-__all__ = ["coactivation_affinity", "coactivation_partition", "eigengap_dim", "mask_set_iou", "participation_coefficient"]
+def jaccard_affinity(coactivation: torch.Tensor, eps: float = 1e-12) -> torch.Tensor:
+    """(U, U) Jaccard overlap of on-sets, ``C_ij / (n_i + n_j - C_ij)``, diagonal 0."""
+    c = coactivation.double()
+    ni = torch.diagonal(c)
+    union = ni.unsqueeze(1) + ni.unsqueeze(0) - c
+    jac = torch.where(union > eps, c / union.clamp_min(eps), torch.zeros_like(c))
+    jac.fill_diagonal_(0.0)
+    return jac.float()
+
+
+def newman_modularity(adjacency: torch.Tensor, labels: torch.Tensor, eps: float = 1e-12) -> float:
+    """Newman's modularity Q of ``labels`` on a symmetric non-negative weighted graph.
+
+    ``Q = (1 / 2m) sum_ij (A_ij - k_i k_j / 2m) [c_i = c_j]``. Nodes labelled -1 are removed
+    first. 0 for a single cluster; NaN for an empty graph.
+    """
+    labels = labels.to(adjacency.device).long()
+    keep = labels >= 0
+    a = adjacency.double()[keep][:, keep]
+    lab = labels[keep]
+    a = 0.5 * (a + a.T)
+    deg = a.sum(dim=1)
+    two_m = float(deg.sum())
+    if lab.numel() == 0 or two_m <= eps:
+        return math.nan
+    same = (lab.unsqueeze(0) == lab.unsqueeze(1)).double()
+    return float(((a - torch.outer(deg, deg) / two_m) * same).sum() / two_m)
+
+
+GraphKind = Literal["phi", "jaccard"]
+
+
+def layer_modularity(
+    coactivation: torch.Tensor, n_samples: int, labels: torch.Tensor, graph: GraphKind = "phi"
+) -> float:
+    """Q of a layer's partition on its co-activation graph (``"phi"`` or ``"jaccard"``)."""
+    if graph == "phi":
+        adj = coactivation_affinity(coactivation, n_samples)
+    elif graph == "jaccard":
+        adj = jaccard_affinity(coactivation)
+    else:
+        raise ValueError(f"graph must be 'phi' or 'jaccard', got {graph!r}")
+    return newman_modularity(adj, labels)
+
+
+def cluster_fractions(active: torch.Tensor, labels: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    """``(sizes (K,), a (B, K))``: cluster sizes and the fraction of each cluster's units on per
+    sample; clusters are the labels >= 0 in increasing order."""
+    labels = labels.to(active.device).long()
+    ids = torch.unique(labels[labels >= 0])
+    member = (labels.unsqueeze(1) == ids.unsqueeze(0)).float()  # (U, K)
+    sizes = member.sum(dim=0)
+    frac = (active.float() @ member) / sizes.clamp_min(1.0).unsqueeze(0)
+    return sizes, frac
+
+
+def cluster_coherence(active: torch.Tensor, labels: torch.Tensor, min_size: int = 2) -> float:
+    """Size-weighted mean over clusters (>= ``min_size`` units) and samples of
+    ``4 (a_k(x) - 1/2)^2``: 1 when every cluster fires all-or-nothing, 0 when half on."""
+    sizes, frac = cluster_fractions(active, labels)
+    keep = sizes >= min_size
+    if not bool(keep.any()) or frac.shape[0] == 0:
+        return math.nan
+    coh = (4.0 * (frac[:, keep] - 0.5) ** 2).mean(dim=0)  # (K',)
+    w = sizes[keep]
+    return float((coh * w).sum() / w.sum())
+
+
+def cluster_coactivation_map(
+    activity: Mapping[str, torch.Tensor],
+) -> dict[str, Any]:
+    """Cluster-level co-activation map across layers, with dendrogram data.
+
+    ``activity``: layer -> (N, K_layer) bool, which clusters fire on each sample (the same N
+    samples in every layer, e.g. ``ClusterActivationCounts.patterns`` concatenated over labels).
+    Returns ``{"names": ["layer:k", ...], "phi": (K, K) tensor, "rate": (K,) tensor,
+    "linkage": (K - 1, 4) average-linkage matrix over 1 - phi}`` (no linkage below 2 clusters).
+    """
+    names: list[str] = []
+    cols: list[torch.Tensor] = []
+    for layer, act in activity.items():
+        a = act.bool()
+        cols.append(a)
+        names.extend(f"{layer}:{k}" for k in range(a.shape[1]))
+    out: dict[str, Any] = {"names": names}
+    if not cols:
+        out.update(phi=torch.zeros(0, 0), rate=torch.zeros(0), linkage=None)
+        return out
+    a = torch.cat(cols, dim=1).float()
+    n = int(a.shape[0])
+    phi = coactivation_affinity(a.T @ a, n)
+    out["phi"] = phi
+    out["rate"] = a.mean(dim=0) if n else torch.zeros(a.shape[1])
+    if len(names) >= 2:
+        from scipy.cluster.hierarchy import linkage
+        from scipy.spatial.distance import squareform
+
+        dist = (1.0 - phi.double()).clamp_min(0.0)
+        dist.fill_diagonal_(0.0)
+        out["linkage"] = linkage(squareform(dist.numpy(), checks=False), method="average")
+    else:
+        out["linkage"] = None
+    return out
+
+
+__all__ = [
+    "cluster_coactivation_map",
+    "cluster_coherence",
+    "cluster_fractions",
+    "coactivation_affinity",
+    "coactivation_partition",
+    "eigengap_dim",
+    "jaccard_affinity",
+    "layer_modularity",
+    "mask_set_iou",
+    "newman_modularity",
+    "participation_coefficient",
+]

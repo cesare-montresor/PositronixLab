@@ -120,6 +120,9 @@ class ClusterActivationCounts:
     coactivation: dict[str, torch.Tensor] = field(
         default_factory=dict
     )  # layer -> (U, U) samples (all labels) on which units i and j are both active
+    coherence_sum: dict[str, torch.Tensor] = field(
+        default_factory=dict
+    )  # layer -> (K,) sum over samples of 4 (a_k(x) - 1/2)^2, a_k = fraction of k's units on
 
     def share(self, layer: str, eps: float = 1e-12) -> torch.Tensor:
         """p_k(c): share of cluster k's activity coming from label c. (K, L)"""
@@ -163,6 +166,37 @@ class ClusterActivationCounts:
         )
         fired = self.counts[layer].sum(dim=1) > 0
         return torch.where(fired, 1.0 - torch.exp(-kl), torch.zeros_like(kl))
+
+    def cluster_sizes(self, layer: str) -> torch.Tensor:
+        """(K,) number of units in each cluster (rows of ``counts``)."""
+        return (self.unit_labels[layer].unsqueeze(1) == self.cluster_ids[layer].unsqueeze(0)).sum(dim=0)
+
+    def coherence(self, min_size: int = 2) -> float:
+        """Size-weighted mean cluster coherence over layers (``coactivation.cluster_coherence``),
+        clusters with >= ``min_size`` units; NaN if not counted."""
+        num, den = 0.0, 0.0
+        n_total = float(self.n_samples.sum())
+        for lid, csum in self.coherence_sum.items():
+            sizes = self.cluster_sizes(lid).double()
+            keep = sizes >= min_size
+            if n_total <= 0 or not bool(keep.any()):
+                continue
+            num += float((csum.double()[keep] / n_total * sizes[keep]).sum())
+            den += float(sizes[keep].sum())
+        return num / den if den > 0 else math.nan
+
+    def modularity(self, graph: str = "phi") -> float:
+        """Mean over layers of Newman's Q of the partition on the unit co-activation graph
+        (``"phi"`` or ``"jaccard"``; needs ``keep_coactivation``); NaN if not counted."""
+        from positronixlab.tasks.coactivation import layer_modularity
+
+        n_total = int(self.n_samples.sum())
+        vals = [
+            layer_modularity(c, n_total, self.unit_labels[lid], graph)  # type: ignore[arg-type]
+            for lid, c in self.coactivation.items()
+        ]
+        vals = [v for v in vals if v == v]
+        return sum(vals) / len(vals) if vals else math.nan
 
     def supervised_modularity(self) -> float:
         """Mean s_k over all clusters that fired at least once, across layers."""
@@ -282,6 +316,11 @@ def count_cluster_activity(
     }
     n_samples = torch.zeros(len(label_names), dtype=torch.long)
     coact: dict[str, torch.Tensor] = {}
+    coh_sum = {lid: torch.zeros(cluster_ids[lid].numel(), dtype=torch.float64) for lid in layers}
+    sizes = {
+        lid: (unit_labels[lid].unsqueeze(1) == cluster_ids[lid].unsqueeze(0)).sum(dim=0).float()
+        for lid in layers
+    }
     per_layer_fn = dict(active_fn_by_layer or {})
     patterns: dict[str, dict[str, list[torch.Tensor]]] = {
         s: {lid: [] for lid in layers} for s in label_names
@@ -301,6 +340,11 @@ def count_cluster_activity(
             pair = (a.T @ a).round().long().cpu()
             coact[name] = pair if name not in coact else coact[name] + pair
         unit_counts[name][:, current["j"]] += active_units.sum(dim=0).cpu().long()
+        if sizes[name].numel():
+            member = (unit_labels[name].to(active_units.device).unsqueeze(1)
+                      == cluster_ids[name].to(active_units.device).unsqueeze(0)).float()
+            frac = (active_units.float() @ member) / sizes[name].to(active_units.device).clamp_min(1.0)
+            coh_sum[name] += (4.0 * (frac - 0.5) ** 2).sum(dim=0).double().cpu()
         _ids, active = cluster_activity(active_units, unit_labels[name], min_active_fraction)
         active = active.cpu()
         counts[name][:, current["j"]] += active.sum(dim=0)
@@ -349,6 +393,7 @@ def count_cluster_activity(
         unit_labels=unit_labels,
         unit_counts=unit_counts,
         coactivation=coact,
+        coherence_sum=coh_sum,
         patterns=(
             {
                 s: {
