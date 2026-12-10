@@ -160,6 +160,10 @@ MaskPolicy = Literal["single", "split", "both"]
 - ``both``: evaluate each mask under both policies (``split`` rows are the primary ones).
 """
 ABLATE_MODES: frozenset[str] = frozenset({"zero_ablate", "random_ablate"})
+# Random controls of the ablation: as many units / weights as the ablated set (the split
+# part under ``split``), zeroed at random (``randomly_sampled``) or outside the mask
+# (``complement_sampled``). A guided mask should hurt its target more than either.
+SAMPLED_MODES: frozenset[str] = frozenset({"randomly_sampled", "complement_sampled"})
 
 
 def _counted_weights(model: nn.Module, mask: SubnetworkMask) -> dict[str, tuple[nn.Module, torch.Tensor]]:
@@ -338,8 +342,16 @@ class BenchmarkReport:
             sel = [r.selectivity for r in rows if r.selectivity is not None]
             if ret:
                 summary[f"{method}_retain_acc"] = sum(ret) / len(ret)
+            ratio = [
+                r.retain_accuracy / r.baseline_accuracy
+                for r in rows
+                if r.retain_accuracy is not None and r.baseline_accuracy > 0
+            ]
+            if ratio:  # each method's own retention (share of the unmasked accuracy kept)
+                summary[f"{method}_retention_ratio"] = sum(ratio) / len(ratio)
             if abl:
                 summary[f"{method}_zero_ablate_acc"] = sum(abl) / len(abl)
+            summary.update(_sampled_control_metrics(method, rows))
             if sel:
                 summary[f"{method}_selectivity"] = sum(sel) / len(sel)
             summary[f"{method}_unit_sparsity"] = sum(r.unit_sparsity for r in rows) / len(rows)
@@ -372,6 +384,29 @@ class BenchmarkReport:
             writer.writeheader()
             writer.writerows(rows)
         return out
+
+
+def _sampled_control_metrics(method: str, rows: Sequence[SubnetworkEvalResult]) -> dict[str, float]:
+    """Random controls of one method's rows: mean accuracy with a same-size random set
+    ablated (``randomly_sampled_acc``) or one drawn outside the mask (``complement_sampled_acc``),
+    the target drop the guided ablation adds over the random one (``ablate_vs_random`` /
+    ``ablate_vs_complement`` = control - guided accuracy, > 0 when the mask matters more than
+    its size), and the share of masks the complement control could run on
+    (``complement_sampled_run_frac``: a mask over half a layer has no same-size complement)."""
+    out: dict[str, float] = {}
+    for mode in sorted(SAMPLED_MODES):
+        accs = [(r, getattr(r, f"{mode}_accuracy")) for r in rows]
+        done = [float(v) for _, v in accs if v is not None]
+        tried = [r for r, v in accs if v is not None or mode in r.metadata.get("mode_errors", {})]
+        if done:
+            out[f"{method}_{mode}_acc"] = sum(done) / len(done)
+            gaps = [float(v) - float(r.zero_ablate_accuracy) for r, v in accs if v is not None and r.zero_ablate_accuracy is not None]
+            if gaps:
+                suffix = "random" if mode == "randomly_sampled" else "complement"
+                out[f"{method}_ablate_vs_{suffix}"] = sum(gaps) / len(gaps)
+        if mode == "complement_sampled" and tried:
+            out[f"{method}_complement_sampled_run_frac"] = len(done) / len(tried)
+    return out
 
 
 LEPORI_VALID_ACCURACY = 0.9
@@ -588,7 +623,7 @@ class ModularityBenchmark:
         resolved_bias_mode = self.bias_mode if bias_mode is None else bias_mode
         for mode in self.modes:
             try:
-                mode_mask = ablate if mode in ABLATE_MODES else mask
+                mode_mask = ablate if mode in ABLATE_MODES or mode in SAMPLED_MODES else mask
                 applier = MaskApplier(
                     model,
                     mode_mask,

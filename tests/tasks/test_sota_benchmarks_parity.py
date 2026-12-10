@@ -250,3 +250,43 @@ def test_csordas_max_steps_cycles_loader():
     assert disc.last_stats["epochs_run"] == 3
     with pytest.raises(ValueError):
         CsordasGumbelDiscoverer(max_steps=0)
+
+
+def test_sampled_controls_match_the_ablated_set_and_are_summarised(monkeypatch):
+    """Random controls zero as many units as the ablation removes (the split part, not the
+    whole mask), and the summary reports them next to each method's own retention."""
+    import positronixlab.tasks.benchmarks as bm
+
+    seen: dict[str, int] = {}
+    real_applier = bm.MaskApplier
+
+    class _Spy(real_applier):  # type: ignore[misc, valid-type]
+        def __init__(self, model, mask, mode="retain", **kw):
+            seen[mode] = int(mask.masks["0"].sum())
+            super().__init__(model, mask, mode=mode, **kw)
+
+    monkeypatch.setattr(bm, "MaskApplier", _Spy)
+    model = _tiny_mlp()
+    keep = torch.zeros(12, dtype=torch.bool)
+    keep[:6] = True
+    part = torch.zeros(12, dtype=torch.bool)
+    part[:2] = True
+    mask = SubnetworkMask(name="m", granularity="unit", masks={"0": keep})
+    ablate = SubnetworkMask(name="m_x", granularity="unit", masks={"0": part})
+    bench = ModularityBenchmark(modes=("retain", "zero_ablate", "randomly_sampled", "complement_sampled"))
+    res = bench.evaluate_mask(model, mask, _tiny_loader(0), method="atlas", subtask="s", ablate_mask=ablate)
+    assert seen == {"retain": 6, "zero_ablate": 2, "randomly_sampled": 2, "complement_sampled": 2}
+    assert res.randomly_sampled_accuracy is not None and res.complement_sampled_accuracy is not None
+
+    # one mask over half its layer: no complement control, recorded as not run
+    full = SubnetworkMask(name="f", granularity="unit", masks={"0": torch.ones(12, dtype=torch.bool)})
+    res_full = bench.evaluate_mask(model, full, _tiny_loader(0), method="atlas", subtask="t")
+    report = bm.BenchmarkReport(dataset_name="d", model_arch="mlp", baselines={"s": 1.0}, results=[res, res_full])
+    summary = report.summary_metrics()
+    assert summary["atlas_complement_sampled_run_frac"] == pytest.approx(0.5)
+    assert summary["atlas_ablate_vs_random"] == pytest.approx(
+        ((res.randomly_sampled_accuracy - res.zero_ablate_accuracy)
+         + (res_full.randomly_sampled_accuracy - res_full.zero_ablate_accuracy)) / 2
+    )
+    ratios = [r.retain_accuracy / r.baseline_accuracy for r in (res, res_full) if r.baseline_accuracy > 0]
+    assert summary["atlas_retention_ratio"] == pytest.approx(sum(ratios) / len(ratios))
