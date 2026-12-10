@@ -301,6 +301,11 @@ class LayerSpace:
         self._n_clusters: dict[str, int] = {}
         self._coh_num: dict[str, Tensor] = {}
         self._coh_den: dict[str, Tensor] = {}
+        # opt-in (track_coactivation): unit co-activation counts from the first epoch's stream
+        # (the training data's graph; later epochs replay the same data), for Q per epoch
+        self.track_coactivation = False
+        self.coactivation: dict[str, Tensor] = {}
+        self.coactivation_samples: dict[str, int] = {}
         self.optimizers: dict[str, torch.optim.Optimizer] = {}
         self.schedulers: dict[str, torch.optim.lr_scheduler.LRScheduler] = {}
 
@@ -449,6 +454,25 @@ class LayerSpace:
             coherent=coherent,
         )
 
+    def _count_coactivation(self, layer_id: str, scores: Tensor) -> None:
+        with torch.no_grad():
+            on = (scores.detach() > 0).float()
+            c = on.T @ on
+            prev = self.coactivation.get(layer_id)
+            self.coactivation[layer_id] = c if prev is None else prev + c
+            self.coactivation_samples[layer_id] = self.coactivation_samples.get(layer_id, 0) + int(on.shape[0])
+
+    def modularity(self, layer_id: str, labels: Tensor, graph: str = "phi") -> float:
+        """Newman Q of ``labels`` on the layer's co-activation graph (``track_coactivation``;
+        on = score > 0, the embedding's own rule). NaN when nothing was counted."""
+        from positronixlab.tasks.coactivation import layer_modularity
+
+        coact = self.coactivation.get(layer_id)
+        if coact is None:
+            return math.nan
+        lab = torch.as_tensor(labels).long().reshape(-1).to(coact.device)
+        return float(layer_modularity(coact, self.coactivation_samples[layer_id], lab, graph))  # type: ignore[arg-type]
+
     def _cluster_state(self, layer_id: str, labels: Tensor | None, scores: Tensor) -> tuple[int | None, Tensor | None]:
         """Cluster count of ``labels`` and the coherent members (see ``update_coherence``),
         refreshed when the labels change."""
@@ -528,6 +552,8 @@ class LayerSpace:
             else:
                 stats_update_ema_(ema, scores, decay=batch_decay(self.freq_ema_decay, scores.shape[0]))
 
+        if self.track_coactivation and self.current_epoch == 0:
+            self._count_coactivation(layer_id, scores)
         n_clusters, coherent = self._cluster_state(layer_id, clusters_labels, scores)
         loss, metrics = self.compute_loss(
             positions,

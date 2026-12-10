@@ -231,3 +231,18 @@ def test_coherence_tracks_on_given_cluster_active():
     ls._cluster_state("l0", labels, scores)
     n, _ = ls._cluster_state("l0", torch.tensor([0, 0, 1, 1]), scores)
     assert n == 2 and "l0" in ls._coh_num
+
+
+def test_layerspace_tracks_coactivation_q_in_the_first_epoch():
+    cfg = LayerSpaceConfig(modular_space_size=4)
+    ls = LayerSpace(cfg, _obs({"l0": 4}), device=torch.device("cpu"))
+    ls.track_coactivation = True
+    # units {0, 1} fire together, {2, 3} together, never across
+    scores = torch.tensor([[1.0, 1.0, -1.0, -1.0], [-1.0, -1.0, 1.0, 1.0]] * 8)
+    ls.process_scores("l0", scores)
+    assert ls.coactivation_samples["l0"] == 16
+    assert ls.modularity("l0", torch.tensor([0, 0, 1, 1])) == pytest.approx(0.5)
+    assert ls.modularity("l0", torch.tensor([0, 1, 0, 1])) < 0.0
+    ls.on_epoch_end(0)
+    ls.process_scores("l0", scores)
+    assert ls.coactivation_samples["l0"] == 16  # first epoch only

@@ -409,7 +409,8 @@ def protocol_metrics(
 ) -> dict[str, float]:
     """The SOTA papers' metrics for one method's rows (one mask policy), averaged over masks.
 
-    ``pair`` (rows whose subtask is an atom, scored on every atom):
+    Atom rows (subtask = an atom, scored on every atom), for every ``kind`` with >= 2 atoms
+    (on ``class_removal`` the atoms are the classes: ablating class c's mask, other classes vs c):
 
     - ``lepori_score``: ablated model, mean accuracy on the other atoms minus on the target
       atom, accuracies clamped to [chance, 1] (Lepori et al. 2023);
@@ -418,7 +419,7 @@ def protocol_metrics(
     - ``csordas_{target,other}_{retain,ablate}``: Csordás et al. Table 1 layout (task A / B
       accuracy with mask A, and with mask A removed).
 
-    ``class_removal`` (rows ``without_c``, retained, scored per class; Csordás et al. §5):
+    ``class_removal`` also (rows ``without_c``, retained, scored per class; Csordás et al. §5):
 
     - ``cr_target_drop``: relative accuracy drop on the removed class c;
     - ``cr_other_max_drop``: largest relative drop on any other class;
@@ -427,7 +428,7 @@ def protocol_metrics(
     kind = protocol.get("kind")
     atoms = list(protocol.get("atoms") or [])
     out: dict[str, float] = {}
-    if kind == "pair" and len(atoms) >= 2:
+    if len(atoms) >= 2:
         acc: dict[str, list[float]] = {}
         for r in rows:
             t = r.subtask
@@ -452,7 +453,7 @@ def protocol_metrics(
                 acc.setdefault("csordas_target_retain", []).append(ret[t])
                 acc.setdefault("csordas_other_retain", []).append(other_ret)
         out = {k: float(sum(v) / len(v)) for k, v in acc.items() if v}
-    elif kind == "class_removal":
+    if kind == "class_removal":
         removed = dict(protocol.get("removed") or {})
         tgt, oth, ratio = [], [], []
         for r in rows:

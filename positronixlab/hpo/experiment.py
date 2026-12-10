@@ -56,6 +56,8 @@ class ProgressReporter:
     attaches the running metrics at ``progression`` (an increasing int, e.g. models completed)
     and returns True when the experiment's early-stopping strategy says to stop the trial; the
     ``eval_fn`` then returns ``TrialResult(status="early_stopped", metrics=<last values>)``.
+    A completed result is attached at ``metadata["progression"]`` when set (report up to the
+    step before the last and give the last one there), else at the last reported progression.
     Thread-safe (calls go through the experiment's client lock).
     """
 
@@ -665,12 +667,15 @@ class Experiment(Generic[TConfig]):
             eff_cfg.save(os.path.join(tdir, "effective_config.yaml"))
 
         if result.is_completed:
-            # final data at the last reported progression (the full result), so early-stopping
-            # curves have no row without a progression
+            # final data at its own progression (``metadata["progression"]``, e.g. all models
+            # done) or else the last reported one, so early-stopping curves have no row
+            # without a progression
+            last = self._last_progression.pop(trial_index, None)
+            final = result.metadata.get("progression", last)
             self.client.complete_trial(
                 trial_index=trial_index,
                 raw_data=result.metrics,
-                progression=self._last_progression.pop(trial_index, None),
+                progression=None if final is None else int(final),
             )
             logger.info("Trial #%d completed (%.1fs): %s", trial_index, result.duration_sec, result.metrics)
             return

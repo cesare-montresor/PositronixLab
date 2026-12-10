@@ -133,3 +133,12 @@ def test_compare_methods_scores_every_mask_on_every_atom() -> None:
     summary = report.summary_metrics()
     assert "atlas_lepori_score" in summary and "atlas_split_lepori_score" in summary
     assert summary["atlas_atom_iou"] == 0.0
+
+
+def test_class_removal_atoms_get_the_lepori_score() -> None:
+    """Class masks (atoms) are scored like a pair protocol: ablate class c's mask, others vs c."""
+    proto = {"kind": "class_removal", "atoms": ["class_0", "class_1"], "removed": {}}
+    rows = [_row("class_0", {"class_0": 0.95, "class_1": 0.5}, {"class_0": 0.1, "class_1": 0.9})]
+    out = protocol_metrics(rows, proto, {}, {})
+    assert out["lepori_score"] == pytest.approx(0.9 - 0.1)
+    assert "cr_target_drop" not in out
