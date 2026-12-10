@@ -23,6 +23,7 @@ from torch.utils.data import Dataset
 from positronixlab.dataprovider.addmul_dataprovider import TargetMode, _split_digits
 from positronixlab.dataprovider.dataprovider import (
     CompositionalDataProvider,
+    SubtaskProtocol,
     SubtaskSplit,
     TransformLike,
     apply_transform,
@@ -270,6 +271,12 @@ class TupleArithmeticDataProvider(
             for t in range(n_tuples)
         }
         self._sync_base_split()
+
+    def subtask_protocol(self) -> SubtaskProtocol:
+        """Atoms ``tuple_t``; ``full`` is composed of the tuple positions it scores."""
+        atoms = {f"tuple_{t}": self.subtasks[f"tuple_{t}"] for t in range(self.n_tuples)}
+        full = tuple(atoms) if self.restrict_tuple is None else (f"tuple_{self.restrict_tuple}",)
+        return SubtaskProtocol(kind="pair", atoms=atoms, composites={"full": full})
 
     def with_restrict_tuple(
         self, restrict_tuple: int | None

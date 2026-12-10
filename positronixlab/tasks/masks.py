@@ -11,7 +11,7 @@ import logging
 import math
 import weakref
 import zlib
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
@@ -396,6 +396,60 @@ def exclusive_masks(masks_by_task: Mapping[str, SubnetworkMask]) -> dict[str, Su
             masks=excl,
             metadata={**mask.metadata, "exclusive_of": [o for o in names if o != name]},
         )
+    return out
+
+
+def union_masks(name: str, masks: Sequence[SubnetworkMask]) -> SubnetworkMask:
+    """Union of masks of one granularity, layer by layer (a layer missing from a mask counts as
+    empty there). Metadata of the first mask, plus ``composed_of``."""
+    if not masks:
+        raise ValueError("union_masks needs at least one mask.")
+    gran = masks[0].granularity
+    if any(m.granularity != gran for m in masks):
+        raise ValueError("union_masks needs masks of one granularity.")
+    out: dict[str, torch.Tensor] = {}
+    for m in masks:
+        for layer, t in m.masks.items():
+            out[layer] = out[layer] | t.to(out[layer].device) if layer in out else t.clone()
+    return SubnetworkMask(
+        name=name,
+        granularity=gran,
+        masks=out,
+        metadata={**masks[0].metadata, "composed_of": [m.name for m in masks]},
+    )
+
+
+def compose_masks(
+    atom_masks: Mapping[str, SubnetworkMask], composites: Mapping[str, Sequence[str]]
+) -> dict[str, SubnetworkMask]:
+    """Composite masks as unions of atom masks (``SubtaskProtocol.composites``): e.g.
+    ``without_c`` = every class mask but c. Composites with a missing atom are skipped."""
+    out: dict[str, SubnetworkMask] = {}
+    for comp, atoms in composites.items():
+        parts = [atom_masks[a] for a in atoms] if all(a in atom_masks for a in atoms) else []
+        if parts:
+            out[comp] = union_masks(comp, parts)
+    return out
+
+
+def removed_atom_masks(
+    masks: Mapping[str, SubnetworkMask], removed: Mapping[str, str], full: str = "all"
+) -> dict[str, SubnetworkMask]:
+    """Class-removal atom masks of a method that has only composite masks (the baselines):
+    ``class_c`` = ``mask(full) - mask(without_c)``, the part of the full-task mask that the
+    mask trained without class c drops (Csordás et al. §5)."""
+    if full not in masks:
+        return {}
+    out: dict[str, SubnetworkMask] = {}
+    for comp, atom in removed.items():
+        if comp in masks:
+            diff = masks[full] - masks[comp]
+            out[atom] = SubnetworkMask(
+                name=atom,
+                granularity=diff.granularity,
+                masks=diff.masks,
+                metadata={**diff.metadata, **masks[full].metadata, "derived": f"{full}-{comp}"},
+            )
     return out
 
 

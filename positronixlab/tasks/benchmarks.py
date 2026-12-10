@@ -250,6 +250,10 @@ class SubnetworkEvalResult:
     randomly_sampled_accuracy: float | None = None
     complement_sampled_accuracy: float | None = None
     off_target_zero_ablate: dict[str, float] = field(default_factory=dict)
+    # accuracy on every atomic label (``compare_methods(label_loaders=...)``), mask retained /
+    # ablated: the inputs of the Lepori, Csordás and class-removal metrics
+    retain_by_label: dict[str, float] = field(default_factory=dict)
+    zero_ablate_by_label: dict[str, float] = field(default_factory=dict)
     active_units: int = 0
     total_units: int = 0
     masked_units: int = 0
@@ -275,6 +279,8 @@ class SubnetworkEvalResult:
         row = asdict(self)
         row["selectivity"] = self.selectivity
         row["off_target_zero_ablate"] = json.dumps(self.off_target_zero_ablate, sort_keys=True)
+        row["retain_by_label"] = json.dumps(self.retain_by_label, sort_keys=True)
+        row["zero_ablate_by_label"] = json.dumps(self.zero_ablate_by_label, sort_keys=True)
         row["metadata"] = json.dumps(self.metadata, sort_keys=True, default=str)
         return row
 
@@ -289,14 +295,22 @@ class BenchmarkReport:
     results: list[SubnetworkEvalResult] = field(default_factory=list)
     alignments: list[dict[str, Any]] = field(default_factory=list)
     metadata: dict[str, Any] = field(default_factory=dict)
+    chance: dict[str, float] = field(default_factory=dict)  # majority-class rate per split
+    protocol: dict[str, Any] = field(default_factory=dict)  # kind, atoms, composites, removed
+    mask_overlaps: list[dict[str, Any]] = field(default_factory=list)
+    primary_policy: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "dataset_name": self.dataset_name,
             "model_arch": self.model_arch,
             "baselines": dict(self.baselines),
+            "chance": dict(self.chance),
+            "protocol": dict(self.protocol),
+            "primary_policy": self.primary_policy,
             "results": [asdict(r) for r in self.results],
             "alignments": list(self.alignments),
+            "mask_overlaps": list(self.mask_overlaps),
             "metadata": dict(self.metadata),
         }
 
@@ -307,13 +321,16 @@ class BenchmarkReport:
             by_method.setdefault(r.method, []).append(r)
 
         summary: dict[str, float] = {}
-        split_methods = {r.method for r in self.results if r.mask_policy == "split"}
         grouped: dict[str, list[SubnetworkEvalResult]] = {}
         for method, rows in by_method.items():
+            policies = {r.mask_policy for r in rows}
+            primary = self.primary_policy if self.primary_policy in policies else (
+                "split" if "split" in policies else next(iter(policies))
+            )
             for r in rows:
-                # Split rows are primary; single rows of a method that also has split rows get
-                # a ``_single`` suffix so both stay visible.
-                key = method if (r.mask_policy == "split" or method not in split_methods) else f"{method}_single"
+                # Primary-policy rows keep the method name; the other policy gets a suffix
+                # (``_single`` / ``_split``) so both stay visible.
+                key = method if r.mask_policy == primary else f"{method}_{r.mask_policy}"
                 grouped.setdefault(key, []).append(r)
         for method, rows in grouped.items():
             ret = [r.retain_accuracy for r in rows if r.retain_accuracy is not None]
@@ -327,6 +344,11 @@ class BenchmarkReport:
                 summary[f"{method}_selectivity"] = sum(sel) / len(sel)
             summary[f"{method}_unit_sparsity"] = sum(r.unit_sparsity for r in rows) / len(rows)
             summary[f"{method}_weight_sparsity"] = sum(r.weight_sparsity for r in rows) / len(rows)
+            for name, value in protocol_metrics(rows, self.protocol, self.baselines, self.chance).items():
+                summary[f"{method}_{name}"] = value
+        for method, vals in _overlap_means(self.mask_overlaps).items():
+            for name, value in vals.items():
+                summary[f"{method}_{name}"] = value
         return summary
 
     def save_json(self, path: str | Path, **kwargs: Any) -> Path:
@@ -352,6 +374,148 @@ class BenchmarkReport:
         return out
 
 
+LEPORI_VALID_ACCURACY = 0.9
+"""Lepori et al.: a subnetwork counts only if it reaches this accuracy on its own task."""
+
+
+def majority_rate(loader: Iterable[Any]) -> float:
+    """Chance level of a split: the frequency of its most common target (rows for
+    multi-output targets, e.g. digit tuples; for a subtask scored on part of the row, such as
+    one tuple position, this underestimates chance). NaN if the batches carry no targets."""
+    ys: list[torch.Tensor] = []
+    try:
+        for batch in loader:
+            y = _unpack_batch(batch)[1]
+            ys.append(y.detach().cpu().reshape(y.shape[0], -1))
+    except (TypeError, AttributeError, IndexError):  # loaders without (x, y) batches
+        return math.nan
+    if not ys:
+        return math.nan
+    y_all = torch.cat(ys)
+    _, counts = torch.unique(y_all, dim=0, return_counts=True)
+    return float(counts.max()) / float(y_all.shape[0])
+
+
+def _mean(vals: Iterable[float]) -> float | None:
+    v = [float(x) for x in vals]
+    return sum(v) / len(v) if v else None
+
+
+def protocol_metrics(
+    rows: Sequence[SubnetworkEvalResult],
+    protocol: Mapping[str, Any],
+    baselines: Mapping[str, float],
+    chance: Mapping[str, float],
+) -> dict[str, float]:
+    """The SOTA papers' metrics for one method's rows (one mask policy), averaged over masks.
+
+    ``pair`` (rows whose subtask is an atom, scored on every atom):
+
+    - ``lepori_score``: ablated model, mean accuracy on the other atoms minus on the target
+      atom, accuracies clamped to [chance, 1] (Lepori et al. 2023);
+    - ``subnet_diff``: retained subnetwork, target minus mean other accuracy;
+    - ``lepori_valid_frac``: share of masks whose subnetwork reaches 90% on its target;
+    - ``csordas_{target,other}_{retain,ablate}``: Csordás et al. Table 1 layout (task A / B
+      accuracy with mask A, and with mask A removed).
+
+    ``class_removal`` (rows ``without_c``, retained, scored per class; Csordás et al. §5):
+
+    - ``cr_target_drop``: relative accuracy drop on the removed class c;
+    - ``cr_other_max_drop``: largest relative drop on any other class;
+    - ``cr_drop_ratio``: their ratio (0 = only the removed class is affected).
+    """
+    kind = protocol.get("kind")
+    atoms = list(protocol.get("atoms") or [])
+    out: dict[str, float] = {}
+    if kind == "pair" and len(atoms) >= 2:
+        acc: dict[str, list[float]] = {}
+        for r in rows:
+            t = r.subtask
+            if t not in atoms:
+                continue
+            others = [a for a in atoms if a != t]
+            ret, abl = r.retain_by_label, r.zero_ablate_by_label
+            if abl and t in abl and all(o in abl for o in others):
+
+                def clamp(label: str, value: float) -> float:
+                    ch = float(chance.get(label, 0.0))
+                    return min(max(value, ch if math.isfinite(ch) else 0.0), 1.0)
+
+                other_abl = sum(clamp(o, abl[o]) for o in others) / len(others)
+                acc.setdefault("lepori_score", []).append(other_abl - clamp(t, abl[t]))
+                acc.setdefault("csordas_target_ablate", []).append(abl[t])
+                acc.setdefault("csordas_other_ablate", []).append(sum(abl[o] for o in others) / len(others))
+            if ret and t in ret and all(o in ret for o in others):
+                other_ret = sum(ret[o] for o in others) / len(others)
+                acc.setdefault("subnet_diff", []).append(ret[t] - other_ret)
+                acc.setdefault("lepori_valid_frac", []).append(float(ret[t] >= LEPORI_VALID_ACCURACY))
+                acc.setdefault("csordas_target_retain", []).append(ret[t])
+                acc.setdefault("csordas_other_retain", []).append(other_ret)
+        out = {k: float(sum(v) / len(v)) for k, v in acc.items() if v}
+    elif kind == "class_removal":
+        removed = dict(protocol.get("removed") or {})
+        tgt, oth, ratio = [], [], []
+        for r in rows:
+            c = removed.get(r.subtask)
+            if c is None or not r.retain_by_label:
+                continue
+            drops = {
+                k: (float(baselines[k]) - v) / float(baselines[k])
+                for k, v in r.retain_by_label.items()
+                if float(baselines.get(k, 0.0)) > 0
+            }
+            if c not in drops:
+                continue
+            others = [d for k, d in drops.items() if k != c]
+            tgt.append(drops[c])
+            if others:
+                oth.append(max(others))
+                if drops[c] > 0:
+                    ratio.append(max(others) / drops[c])
+        for name, vals in (("cr_target_drop", tgt), ("cr_other_max_drop", oth), ("cr_drop_ratio", ratio)):
+            m = _mean(vals)
+            if m is not None:
+                out[name] = m
+    return out
+
+
+def atom_mask_overlaps(method: str, masks: Mapping[str, SubnetworkMask], atoms: Sequence[str]) -> list[dict[str, Any]]:
+    """Csordás et al. mask overlap between every pair of atom masks of one method: IoU and
+    IoMin, overall and per layer, at the masks' own granularity."""
+    names = [a for a in atoms if a in masks]
+    out: list[dict[str, Any]] = []
+    for i, a in enumerate(names):
+        for b in names[i + 1 :]:
+            ma, mb = masks[a], masks[b]
+            if ma.granularity != mb.granularity:
+                continue
+            try:
+                out.append(
+                    {
+                        "method": method,
+                        "a": a,
+                        "b": b,
+                        "granularity": ma.granularity,
+                        "iou": float(ma.iou(mb)),
+                        "iomin": float(ma.iomin(mb)),
+                        "per_layer_iou": ma.per_layer_iou(mb),
+                        "per_layer_iomin": ma.per_layer_iomin(mb),
+                    }
+                )
+            except ValueError:  # no common layer
+                continue
+    return out
+
+
+def _overlap_means(overlaps: Sequence[Mapping[str, Any]]) -> dict[str, dict[str, float]]:
+    by: dict[str, dict[str, list[float]]] = {}
+    for o in overlaps:
+        d = by.setdefault(str(o["method"]), {"atom_iou": [], "atom_iomin": []})
+        d["atom_iou"].append(float(o["iou"]))
+        d["atom_iomin"].append(float(o["iomin"]))
+    return {m: {k: sum(v) / len(v) for k, v in d.items() if v} for m, d in by.items()}
+
+
 class ModularityBenchmark:
     """Head-to-head compositionality evaluator for Atlas, Csordas, and NeuroSurgeon masks."""
 
@@ -363,10 +527,14 @@ class ModularityBenchmark:
         seed: int = 42,
         mask_policy: MaskPolicy = "single",
         ablate_norm: bool = False,
+        primary_policy: Literal["single", "split"] | None = None,
     ) -> None:
         if mask_policy not in ("single", "split", "both"):
             raise ValueError(f"mask_policy must be 'single', 'split' or 'both', got {mask_policy!r}")
         self.mask_policy: MaskPolicy = mask_policy
+        # With mask_policy="both": the policy whose rows keep the method name in the summary
+        # (default "split"); the protocol a preset reproduces decides it.
+        self.primary_policy = primary_policy
         self.eval_fn = eval_fn
         self.modes = tuple(modes)
         self.bias_mode: BiasMode = bias_mode
@@ -386,11 +554,14 @@ class ModularityBenchmark:
         bias_mode: BiasMode | None = None,
         ablate_mask: SubnetworkMask | None = None,
         mask_policy: str = "single",
+        label_loaders: Mapping[str, Iterable[Any]] | None = None,
     ) -> SubnetworkEvalResult:
         """Evaluate a single ``SubnetworkMask`` on ``target_loader`` (and optional off-target splits).
 
         ``ablate_mask`` (default: ``mask``) is what the ablation modes zero; the other modes and
-        the sparsity counts use ``mask``.
+        the sparsity counts use ``mask``. ``label_loaders`` (atomic labels): ``retain`` and
+        ``zero_ablate`` are also scored on each of them (``retain_by_label`` /
+        ``zero_ablate_by_label``; the target's own score is reused when it is one of them).
         """
         base_acc = (
             float(baseline_accuracy)
@@ -410,6 +581,7 @@ class ModularityBenchmark:
             "complement_sampled": None,
         }
         off_target_scores: dict[str, float] = {}
+        by_label: dict[str, dict[str, float]] = {"retain": {}, "zero_ablate": {}}
         mode_errors: dict[str, str] = {}
 
         resolved_bias_mode = self.bias_mode if bias_mode is None else bias_mode
@@ -433,12 +605,21 @@ class ModularityBenchmark:
                 mode_errors[mode] = str(exc)
                 continue
             try:
-                mode_scores[mode] = float(self.eval_fn(model, target_loader))
+                target_acc = float(self.eval_fn(model, target_loader))
+                mode_scores[mode] = target_acc
+                if mode in by_label and label_loaders:
+                    for label, label_loader in label_loaders.items():
+                        by_label[mode][label] = (
+                            target_acc if label == subtask else float(self.eval_fn(model, label_loader))
+                        )
                 if mode == "zero_ablate" and off_target_loaders:
                     for other_name, other_loader in off_target_loaders.items():
                         if other_name == subtask:
                             continue
-                        off_target_scores[other_name] = float(self.eval_fn(model, other_loader))
+                        known = by_label["zero_ablate"].get(other_name)
+                        off_target_scores[other_name] = (
+                            known if known is not None else float(self.eval_fn(model, other_loader))
+                        )
             finally:
                 applier.__exit__(None, None, None)
 
@@ -457,6 +638,8 @@ class ModularityBenchmark:
             randomly_sampled_accuracy=mode_scores["randomly_sampled"],
             complement_sampled_accuracy=mode_scores["complement_sampled"],
             off_target_zero_ablate=off_target_scores,
+            retain_by_label=by_label["retain"],
+            zero_ablate_by_label=by_label["zero_ablate"],
             mask_policy=mask_policy,
             ablate_active_units=int(ablate_counts["active_units"]),
             ablate_active_weights=int(ablate_counts["active_weights"]),
@@ -475,17 +658,30 @@ class ModularityBenchmark:
         reference_method: str = "atlas",
         metadata: dict[str, Any] | None = None,
         eval_models: Mapping[str, nn.Module] | None = None,
+        label_loaders: Mapping[str, Iterable[Any]] | None = None,
+        protocol: Mapping[str, Any] | None = None,
     ) -> BenchmarkReport:
         """Compare multiple discovery methods (supporting single masks or sparsity-sweep sequences).
 
         ``eval_models`` maps a method name to the model its masks are evaluated on (e.g. the
         random-init model of an :class:`UntrainedModelBaseline`); other methods use ``model``.
         Reported ``baselines`` are always those of ``model``.
+
+        ``label_loaders``: one loader per atomic label (``SubtaskProtocol.atoms``). Masks keyed
+        by an atom are evaluated too; every mask is scored on every atom (retained and
+        ablated); an atom mask's off-target labels (selectivity) are the other atoms; the
+        ``split`` policy takes exclusive parts among atom masks and among the other masks
+        separately. ``protocol``: ``{"kind", "atoms", "composites", "removed"}`` (names only),
+        for the SOTA metrics of :func:`protocol_metrics`. Without ``label_loaders`` the
+        behaviour is unchanged (off-target = every other subtask).
         """
+        atom_loaders = dict(label_loaders or {})
+        loaders = {**dict(subtask_loaders), **atom_loaders}
         baselines = {
             subtask: float(self.eval_fn(model, loader))
-            for subtask, loader in subtask_loaders.items()
+            for subtask, loader in loaders.items()
         }
+        chance = {name: majority_rate(loader) for name, loader in loaders.items()}
         eval_models = dict(eval_models or {})
 
         results: list[SubnetworkEvalResult] = []
@@ -496,7 +692,7 @@ class ModularityBenchmark:
             lists: dict[str, list[SubnetworkMask]] = {
                 subtask: ([m] if isinstance(m, SubnetworkMask) else list(m))
                 for subtask, m in per_subtask.items()
-                if subtask in subtask_loaders
+                if subtask in loaders
             }
             lists = {k: v for k, v in lists.items() if v}
             primary_masks[method] = {k: v[0] for k, v in lists.items()}
@@ -505,28 +701,44 @@ class ModularityBenchmark:
             n_idx = max((len(v) for v in lists.values()), default=0)
             exclusive_at: list[dict[str, SubnetworkMask]] = []
             if "split" in policies:
+                groups = (
+                    [[k for k in lists if k in atom_loaders], [k for k in lists if k not in atom_loaders]]
+                    if atom_loaders
+                    else [list(lists)]
+                )
                 for i in range(n_idx):
-                    exclusive_at.append(exclusive_masks({k: v[i] if i < len(v) else v[0] for k, v in lists.items()}))
+                    excl: dict[str, SubnetworkMask] = {}
+                    for group in groups:
+                        if group:
+                            excl.update(
+                                exclusive_masks({k: lists[k][i] if i < len(lists[k]) else lists[k][0] for k in group})
+                            )
+                    exclusive_at.append(excl)
             m_model = eval_models.get(method, model)
             for subtask, mask_list in lists.items():
                 m_base = (
                     baselines[subtask]
                     if m_model is model
-                    else float(self.eval_fn(m_model, subtask_loaders[subtask]))
+                    else float(self.eval_fn(m_model, loaders[subtask]))
                 )
+                if atom_loaders:
+                    off_target = atom_loaders if subtask in atom_loaders else None
+                else:
+                    off_target = subtask_loaders
                 for i, mask in enumerate(mask_list):
                     for policy in policies:
                         results.append(
                             self.evaluate_mask(
                                 m_model,
                                 mask,
-                                subtask_loaders[subtask],
+                                loaders[subtask],
                                 method=method,
                                 subtask=subtask,
                                 baseline_accuracy=m_base,
-                                off_target_loaders=subtask_loaders,
+                                off_target_loaders=off_target,
                                 ablate_mask=exclusive_at[i][subtask] if policy == "split" else None,
                                 mask_policy=policy,
+                                label_loaders=atom_loaders or None,
                             )
                         )
 
@@ -554,6 +766,13 @@ class ModularityBenchmark:
                     }
                 )
 
+        proto = dict(protocol or {})
+        if atom_loaders and "atoms" not in proto:
+            proto["atoms"] = list(atom_loaders)
+        overlaps: list[dict[str, Any]] = []
+        for method, prim in primary_masks.items():
+            overlaps.extend(atom_mask_overlaps(method, prim, list(proto.get("atoms") or [])))
+
         return BenchmarkReport(
             dataset_name=dataset_name,
             model_arch=model_arch,
@@ -561,6 +780,10 @@ class ModularityBenchmark:
             results=results,
             alignments=alignments,
             metadata={**dict(metadata or {}), "mask_policy": self.mask_policy},
+            chance=chance,
+            protocol=proto,
+            mask_overlaps=overlaps,
+            primary_policy=self.primary_policy,
         )
 
 

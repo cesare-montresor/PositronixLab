@@ -381,6 +381,68 @@ def calibration_thresholds(mode: ReadoutMode) -> tuple[float, ...]:
     return DEFAULT_LIFT_CALIBRATION_THRESHOLDS if mode == "lift" else DEFAULT_CALIBRATION_THRESHOLDS
 
 
+def readout_candidates(counts: ClusterActivationCounts, mode: ReadoutMode, label: str) -> list[float]:
+    """Every distinct value of the readout statistic for ``label`` across layers, highest first:
+    the thresholds at which the label's mask changes (each one adds clusters)."""
+    j = counts.label_names.index(label)
+    vals: set[float] = set()
+    for lid in counts.counts:
+        vals.update(float(v) for v in counts.readout_values(lid, mode)[:, j].tolist())
+    return sorted(vals, reverse=True)
+
+
+def _label_readout(
+    counts: ClusterActivationCounts, mode: ReadoutMode, threshold: float, label: str, drop: set[str]
+) -> SubnetworkMask:
+    mask = counts.readout(mode, threshold)[label]
+    for lid in drop:
+        mask.masks.pop(lid, None)
+    return mask
+
+
+def _retained_accuracy(
+    model: nn.Module,
+    mask: SubnetworkMask,
+    loader: Iterable[Any],
+    eval_fn: Callable[[nn.Module, Iterable[Any]], float],
+    ablate_norm: bool,
+) -> float:
+    with MaskApplier(model, mask, mode="retain", ablate_norm=ablate_norm):
+        return float(eval_fn(model, loader))
+
+
+def _search_threshold(
+    build: Callable[[float], SubnetworkMask],
+    accuracy: Callable[[SubnetworkMask], float],
+    cands: list[float],
+    target: float,
+) -> tuple[int, SubnetworkMask, int]:
+    """Index of the highest candidate (``cands`` descending) whose mask reaches ``target``,
+    by binary search assuming accuracy is monotone; the last one if none does.
+    Returns ``(index, mask, evaluations)``."""
+    cache: dict[int, tuple[float, SubnetworkMask]] = {}
+
+    def acc(i: int) -> float:
+        if i not in cache:
+            m = build(cands[i])
+            cache[i] = (accuracy(m), m)
+        return cache[i][0]
+
+    last = len(cands) - 1
+    pick = last
+    if acc(last) >= target:
+        lo, hi = 0, last  # invariant: cands[hi] passes
+        while lo < hi:
+            mid = (lo + hi) // 2
+            if acc(mid) >= target:
+                hi = mid
+            else:
+                lo = mid + 1
+        pick = hi
+    acc(pick)
+    return pick, cache[pick][1], len(cache)
+
+
 def calibrate_readout_for_retention(
     counts: ClusterActivationCounts,
     model: nn.Module,
@@ -395,37 +457,38 @@ def calibrate_readout_for_retention(
 ) -> tuple[dict[str, SubnetworkMask], dict[str, float]]:
     """Per label, the sparsest readout whose retained accuracy is >= ratio x base accuracy.
 
-    Thresholds are tried from highest (sparsest) to lowest; if none reaches the target, the
-    lowest is kept. ``drop_layers`` (e.g. the output layer) are removed from every mask.
-    ``ablate_norm``: see ``MaskApplier`` (also silence the BatchNorm channels of removed units).
-    Returns ``(masks, chosen_threshold_per_label)``.
+    Candidates: ``thresholds`` if given, else every distinct value of the label's readout
+    statistic (:func:`readout_candidates`), so the search is exact, not limited to a grid.
+    Lowering the threshold only adds clusters, so retained accuracy is taken as monotone in
+    it and the highest passing threshold is found by binary search (about log2(#candidates)
+    evaluations instead of one per candidate); if even the lowest one misses the target it is
+    kept. ``drop_layers`` (e.g. the output layer) are removed from every mask. ``ablate_norm``
+    reaches ``MaskApplier`` (no effect on unit masks, which silence after the norm).
+    Returns ``(masks, chosen_threshold_per_label)``; each mask's metadata records the target,
+    the threshold and the number of evaluations.
     """
-    if thresholds is None:
-        thresholds = calibration_thresholds(mode)
-    ordered = sorted({float(t) for t in thresholds}, reverse=True)
-    if not ordered:
+    grid = None if thresholds is None else sorted({float(t) for t in thresholds}, reverse=True)
+    if grid is not None and not grid:
         raise ValueError("thresholds must be non-empty.")
     drop = set(drop_layers)
-    candidates = [(t, counts.readout(mode, t)) for t in ordered]
-    for _, per_label in candidates:
-        for m in per_label.values():
-            for lid in drop:
-                m.masks.pop(lid, None)
 
     masks: dict[str, SubnetworkMask] = {}
     chosen: dict[str, float] = {}
     for name in counts.label_names:
         loader = loaders_by_label[name]
         target = float(target_retention_ratio) * float(eval_fn(model, loader))
-        pick_t, pick_m = candidates[-1][0], candidates[-1][1][name]
-        for t, per_label in candidates:
-            with MaskApplier(model, per_label[name], mode="retain", ablate_norm=ablate_norm):
-                acc = float(eval_fn(model, loader))
-            if acc >= target:
-                pick_t, pick_m = t, per_label[name]
-                break
+        cands = grid if grid is not None else readout_candidates(counts, mode, name)
+        if not cands:
+            cands = [0.0]
+        pick, pick_m, n_evals = _search_threshold(
+            lambda t, name=name: _label_readout(counts, mode, t, name, drop),
+            lambda m, loader=loader: _retained_accuracy(model, m, loader, eval_fn, ablate_norm),
+            cands,
+            target,
+        )
         pick_m.metadata["calibrated_target_retention_ratio"] = float(target_retention_ratio)
-        pick_m.metadata["calibrated_readout_threshold"] = pick_t
+        pick_m.metadata["calibrated_readout_threshold"] = float(cands[pick])
+        pick_m.metadata["calibration_evals"] = n_evals
         masks[name] = pick_m
-        chosen[name] = pick_t
+        chosen[name] = float(cands[pick])
     return masks, chosen

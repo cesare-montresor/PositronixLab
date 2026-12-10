@@ -5,7 +5,7 @@ from __future__ import annotations
 import multiprocessing as mp
 import sys
 from collections.abc import Callable, Iterator, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import (
     TYPE_CHECKING,
@@ -654,6 +654,33 @@ class SubtaskSplit:
         )
 
 
+ProtocolKind = Literal["pair", "class_removal"]
+
+
+@dataclass(frozen=True)
+class SubtaskProtocol:
+    """Atomic labels of a compositional provider and the subtasks composed from them.
+
+    - ``kind``: ``"pair"`` (Lepori et al. / Csordás et al. task pairs, e.g. add vs mul: one
+      mask per atom, ablated and scored on its own and the other atoms) or
+      ``"class_removal"`` (Csordás et al. §5: masks for ``without_c``, scored per class).
+    - ``atoms``: one split per atomic label (a class, an operation, a tuple position).
+    - ``composites``: subtask -> the atoms its data contains (``full``, ``all``, ``without_c``);
+      a unit mask of a composite is the union of its atoms' masks.
+    - ``removed``: ``class_removal`` only, subtask -> the atom it leaves out
+      (``without_c`` -> ``class_c``).
+    """
+
+    kind: ProtocolKind
+    atoms: dict[str, SubtaskSplit]
+    composites: dict[str, tuple[str, ...]]
+    removed: dict[str, str] = field(default_factory=dict)
+
+    @property
+    def atom_names(self) -> list[str]:
+        return list(self.atoms)
+
+
 class CompositionalDataProvider(DataProvider, register=False):
     """``DataProvider`` exposing a base task plus named compositional subtasks & eval matrix."""
 
@@ -700,6 +727,10 @@ class CompositionalDataProvider(DataProvider, register=False):
                 f"Available: {self.list_subtasks()}"
             )
         return self.subtasks[name]
+
+    def subtask_protocol(self) -> SubtaskProtocol | None:
+        """Atoms and composites of this provider's subtasks (None: not declared)."""
+        return None
 
     def eval_matrix_spec(self) -> dict[str, list[str]]:
         """Map each discoverable subroutine name to the subtask splits to evaluate on."""

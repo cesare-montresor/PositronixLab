@@ -23,6 +23,7 @@ from torch.utils.data import Dataset
 
 from positronixlab.dataprovider.dataprovider import (
     CompositionalDataProvider,
+    SubtaskProtocol,
     SubtaskSplit,
     TransformLike,
     apply_transform,
@@ -270,6 +271,15 @@ class AddMulDataProvider(
             "mul": ["full", "add", "mul"],
         }
         self._sync_base_split()
+
+    def subtask_protocol(self) -> SubtaskProtocol:
+        """Atoms ``add`` / ``mul``; ``full`` is composed of the operations it contains."""
+        ops = tuple(op for op in ("add", "mul") if self.restrict is None or op in self.restrict)
+        return SubtaskProtocol(
+            kind="pair",
+            atoms={"add": self.subtasks["add"], "mul": self.subtasks["mul"]},
+            composites={"full": ops},
+        )
 
     def with_restrict(self, restrict: list[str] | None) -> AddMulDataProvider:
         """Return a new provider restricted to a subset of operations (e.g. ``['add']``)."""

@@ -17,6 +17,7 @@ from torch.utils.data import Dataset, Subset
 from positronixlab.dataprovider.dataprovider import (
     CompositionalDataProvider,
     DataProvider,
+    SubtaskProtocol,
     SubtaskSplit,
 )
 
@@ -135,7 +136,31 @@ class ClassRemovalDataProvider(
         self._eval_matrix = {
             f"without_{c}": ["all", f"without_{c}"] for c in range(self.num_classes)
         }
+        # Per-class splits (the protocol's atoms), kept out of ``subtasks`` so no mask is
+        # trained for them.
+        self._class_splits: dict[str, SubtaskSplit] = {}
+        for cls_id in range(self.num_classes):
+            te_base = dataset_test if (dataset_test is not None and test_labels is not None) else dataset_val
+            te_lab = test_labels if (dataset_test is not None and test_labels is not None) else val_labels
+            self._class_splits[f"class_{cls_id}"] = SubtaskSplit(
+                name=f"class_{cls_id}",
+                dataset_train=Subset(dataset_train, [i for i, y in enumerate(train_labels) if y == cls_id]),
+                dataset_val=Subset(dataset_val, [i for i, y in enumerate(val_labels) if y == cls_id]),
+                dataset_test=Subset(te_base, [i for i, y in enumerate(te_lab) if y == cls_id]),
+                **{**split_kw, "drop_last": False},
+            )
         self._sync_base_split()
+
+    def subtask_protocol(self) -> SubtaskProtocol:
+        """Atoms ``class_c`` (per-class splits); ``all`` = every class, ``without_c`` = all but c."""
+        atoms = dict(self._class_splits)
+        names = tuple(atoms)
+        composites: dict[str, tuple[str, ...]] = {"all": names}
+        removed: dict[str, str] = {}
+        for c in range(self.num_classes):
+            composites[f"without_{c}"] = tuple(a for a in names if a != f"class_{c}")
+            removed[f"without_{c}"] = f"class_{c}"
+        return SubtaskProtocol(kind="class_removal", atoms=atoms, composites=composites, removed=removed)
 
     @classmethod
     def from_provider(
