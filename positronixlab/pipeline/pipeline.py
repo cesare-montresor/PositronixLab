@@ -11,6 +11,33 @@ from positronixlab.pipeline.pipeline_config import PipelineConfig, PipelineOptio
 
 logger = logging.getLogger(__name__)
 
+HEARTBEAT_ENV_KEY = "heartbeat"
+
+
+class StalledError(TimeoutError):
+    """A run made no progress (unchanged heartbeat) for ``PipelineOptions.heartbeat_sec``."""
+
+
+class Heartbeat:
+    """Plugin-side progress signal for ``PipelineOptions.heartbeat_sec``.
+
+    Call ``beat()`` on every unit of progress (a batch, an epoch); it writes a fresh marker to
+    the shared env at most once per ``min_interval`` seconds (non-blocking), so it is cheap to
+    call per batch. ``plugin`` is anything with ``env_set(name, value, wait=...)``.
+    """
+
+    def __init__(self, plugin: Any, min_interval: float = 1.0, key: str = HEARTBEAT_ENV_KEY):
+        self.plugin = plugin
+        self.min_interval = float(min_interval)
+        self.key = key
+        self._last = -float("inf")
+
+    def beat(self, force: bool = False) -> None:
+        now = time.monotonic()
+        if force or now - self._last >= self.min_interval:
+            self._last = now
+            self.plugin.env_set(self.key, time.time_ns(), wait=False)
+
 
 class Pipeline(ABC):
     """
@@ -61,6 +88,11 @@ class Pipeline(ABC):
     def get_env(self, key: str | None = None) -> Any:
         """Read a key (or the full dict when `key=None`) from the shared plugin environment."""
         return self.plugin_manager.env_get(key) if key is not None else self.plugin_manager.env_get()
+
+    def progress_marker(self) -> Any:
+        """Value that changes whenever the run makes progress (default: the shared env's
+        ``HEARTBEAT_ENV_KEY``). Override for another progress signal."""
+        return self.get_env(HEARTBEAT_ENV_KEY)
 
     def all_plugins_terminated(self) -> bool:
         """Return True if plugins were loaded and none are alive anymore."""
@@ -124,6 +156,8 @@ class Pipeline(ABC):
     ) -> None:
         """
         Block until `is_complete()` is True, an error occurs, or `timeout_sec` elapses.
+        With `options.heartbeat_sec`, raise `StalledError` (a `TimeoutError`) once
+        `progress_marker()` has not changed for that long (counted from the start of `wait`).
 
         All arguments default to the corresponding fields on `self.options`.
         `timeout_sec=None` waits indefinitely (useful for long runs; set for debugging).
@@ -136,6 +170,11 @@ class Pipeline(ABC):
 
         t0 = time.monotonic()
         last_log = t0
+        heartbeat = self.options.heartbeat_sec
+        hb_check_every = max(interval, min(1.0, heartbeat / 10.0)) if heartbeat else 0.0
+        hb_last_check = t0
+        hb_last_progress = t0
+        hb_marker = self.progress_marker() if heartbeat else None
         logged_error_detail: str | None = None
         self._last_errors: dict[str, list[str]] = {}
 
@@ -159,6 +198,17 @@ class Pipeline(ABC):
 
             if self.is_complete():
                 return
+
+            if heartbeat and (now - hb_last_check) >= hb_check_every:
+                hb_last_check = now
+                marker = self.progress_marker()
+                if marker != hb_marker:
+                    hb_marker = marker
+                    hb_last_progress = now
+                elif (now - hb_last_progress) >= heartbeat:
+                    self._last_errors = self.get_errors()
+                    self.shutdown()
+                    raise StalledError(f"Pipeline made no progress for {now - hb_last_progress:.0f}s (heartbeat {heartbeat}s)")
 
             if timeout is not None and (now - t0) >= timeout:
                 self._last_errors = self.get_errors()

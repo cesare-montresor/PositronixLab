@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import csv
 import gc
+import inspect
 import logging
 import os
+import threading
 import time
 import warnings
 from collections.abc import Callable, Mapping, Sequence
@@ -42,6 +45,36 @@ from positronixlab.utils.utils import atomic_write_json
 logger = logging.getLogger(__name__)
 
 TConfig = TypeVar("TConfig", bound=TrialConfig)
+
+FAILURE_FIELDS: list[str] = ["trial_index", "status", "run", "reason", "duration_sec"]
+
+
+class ProgressReporter:
+    """Partial results of one trial, for Ax early stopping.
+
+    Handed to an ``eval_fn`` that takes a ``reporter`` keyword. ``report(metrics, progression)``
+    attaches the running metrics at ``progression`` (an increasing int, e.g. models completed)
+    and returns True when the experiment's early-stopping strategy says to stop the trial; the
+    ``eval_fn`` then returns ``TrialResult(status="early_stopped", metrics=<last values>)``.
+    Thread-safe (calls go through the experiment's client lock).
+    """
+
+    def __init__(self, experiment: Experiment[Any], trial_index: int):
+        self._experiment = experiment
+        self.trial_index = int(trial_index)
+        self.should_stop = False
+
+    def report(self, metrics: Mapping[str, MetricValue], progression: int) -> bool:
+        self.should_stop = self._experiment._report_progress(self.trial_index, metrics, int(progression))
+        return self.should_stop
+
+
+def _accepts_reporter(fn: Callable[..., Any]) -> bool:
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return False
+    return "reporter" in params or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
 
 
 def _release_cuda_cache() -> None:
@@ -188,6 +221,7 @@ class Experiment(Generic[TConfig]):
     ├── template.yaml         # Search space + fixed params + constraints snapshot
     ├── experiment.yaml       # Experiment configuration metadata
     ├── summary.csv           # Human-readable trial table (client.summarize())
+    ├── failures.csv          # One row per failed trial (status, run, reason, duration)
     ├── best/                 # Best / Pareto-optimal trial configs + best_summary.json
     └── trials/
         └── trial_000/        # Also parallelazy PluginManager work_dir
@@ -228,6 +262,7 @@ class Experiment(Generic[TConfig]):
         bo_device: str | None = None,
         bo_optimizer_kwargs: Mapping[str, Any] | None = None,
         bo_fit_tracking_metrics: bool = False,
+        early_stopping_strategy: Any | None = None,
     ):
         if trial_pipeline_cls is None and eval_fn is None:
             raise ValueError("Provide either `trial_pipeline_cls` or `eval_fn`.")
@@ -257,6 +292,12 @@ class Experiment(Generic[TConfig]):
         self.bo_device = bo_device
         self.bo_optimizer_kwargs = dict(bo_optimizer_kwargs) if bo_optimizer_kwargs else None
         self.bo_fit_tracking_metrics = bool(bo_fit_tracking_metrics)
+        # Ax early stopping (e.g. ax.early_stopping.strategies.PercentileEarlyStoppingStrategy)
+        # on the partial results an eval_fn reports through ProgressReporter; set on every
+        # start, like the BO settings.
+        self.early_stopping_strategy = early_stopping_strategy
+        self._client_lock = threading.RLock()
+        self._last_progression: dict[int, int] = {}
 
         self.parallel_init = max(1, int(parallel_init))
         self.parallel_bo = max(1, int(parallel_bo))
@@ -281,7 +322,10 @@ class Experiment(Generic[TConfig]):
 
         self._db_url = f"sqlite:///{self.db_path}"
         self.storage_config = StorageConfig(url=self._db_url)
+        self.failures_path = os.path.join(self.exp_dir, "failures.csv")
         self.client: Client = self._init_or_resume_client()
+        if self.early_stopping_strategy is not None:
+            self.client.set_early_stopping_strategy(self.early_stopping_strategy)
         self._save_experiment_metadata()
 
     @property
@@ -540,7 +584,11 @@ class Experiment(Generic[TConfig]):
             raise RuntimeError("Experiment requires either trial_pipeline_cls or eval_fn.")
         t0 = time.monotonic()
         try:
-            out = self.eval_fn(config)
+            if _accepts_reporter(self.eval_fn):
+                reporter = ProgressReporter(self, int(getattr(config, "trial_index", -1)))
+                out = self.eval_fn(config, reporter=reporter)  # type: ignore[call-arg]
+            else:
+                out = self.eval_fn(config)
             if isinstance(out, TrialResult):
                 return out
             return TrialResult(
@@ -557,7 +605,58 @@ class Experiment(Generic[TConfig]):
                 reason=msg,
             )
 
+    def _report_progress(self, trial_index: int, metrics: Mapping[str, MetricValue], progression: int) -> bool:
+        """Attach partial ``metrics`` at ``progression``; True if the trial should stop early."""
+        with self._client_lock:
+            try:
+                self.client.attach_data(trial_index=trial_index, raw_data=dict(metrics), progression=progression)
+                self._last_progression[trial_index] = progression
+            except Exception as exc:
+                logger.warning("Trial #%d: could not attach progress %d: %s", trial_index, progression, exc)
+                return False
+            if self.early_stopping_strategy is None:
+                return False
+            try:
+                stop = bool(self.client.should_stop_trial_early(trial_index=trial_index))
+            except Exception as exc:
+                logger.warning("Trial #%d: early-stopping check failed: %s", trial_index, exc)
+                return False
+        if stop:
+            logger.info("Trial #%d: early stop at progression %d.", trial_index, progression)
+        return stop
+
+    def _log_failure(self, trial_index: int, result: TrialResult) -> None:
+        """Append one row to ``failures.csv``."""
+        reason = (result.reason or "").strip().splitlines()
+        row = {
+            "trial_index": trial_index,
+            "status": result.status,
+            "run": str(result.metadata.get("failed_run", "")),
+            "reason": (reason[0] if reason else "")[:500],
+            "duration_sec": f"{result.duration_sec:.1f}",
+        }
+        new = not os.path.exists(self.failures_path)
+        with open(self.failures_path, "a", newline="") as fh:
+            writer = csv.DictWriter(fh, fieldnames=FAILURE_FIELDS)
+            if new:
+                writer.writeheader()
+            writer.writerow(row)
+
+    def failure_counts(self) -> dict[str, int]:
+        """Failed trials per status (``failures.csv``)."""
+        if not os.path.exists(self.failures_path):
+            return {}
+        counts: dict[str, int] = {}
+        with open(self.failures_path, newline="") as fh:
+            for row in csv.DictReader(fh):
+                counts[row["status"]] = counts.get(row["status"], 0) + 1
+        return counts
+
     def _record_trial_result(self, trial_index: int, config: TConfig, result: TrialResult) -> None:
+        with self._client_lock:
+            self._record_trial_result_locked(trial_index, config, result)
+
+    def _record_trial_result_locked(self, trial_index: int, config: TConfig, result: TrialResult) -> None:
         tdir = self._trial_dir(trial_index)
         result.save(os.path.join(tdir, "result.json"))
 
@@ -566,17 +665,29 @@ class Experiment(Generic[TConfig]):
             eff_cfg.save(os.path.join(tdir, "effective_config.yaml"))
 
         if result.is_completed:
-            self.client.complete_trial(trial_index=trial_index, raw_data=result.metrics)
+            # final data at the last reported progression (the full result), so early-stopping
+            # curves have no row without a progression
+            self.client.complete_trial(
+                trial_index=trial_index,
+                raw_data=result.metrics,
+                progression=self._last_progression.pop(trial_index, None),
+            )
             logger.info("Trial #%d completed (%.1fs): %s", trial_index, result.duration_sec, result.metrics)
-        elif result.is_oom:
+            return
+        if result.status == "early_stopped":
+            self.client.mark_trial_early_stopped(trial_index=trial_index)
+            logger.info("Trial #%d early-stopped (%.1fs): %s", trial_index, result.duration_sec, result.metrics)
+            return
+        self._log_failure(trial_index, result)
+        if result.is_oom:
             if self.oom_final_status == "failed":
                 self.client.mark_trial_failed(trial_index=trial_index, failed_reason=result.reason or "CUDA OOM")
             else:
                 self.client.mark_trial_abandoned(trial_index=trial_index)
             logger.warning("Trial #%d marked %s after OOM: %s", trial_index, self.oom_final_status, result.reason)
-        elif result.status == "timeout":
-            self.client.mark_trial_failed(trial_index=trial_index, failed_reason=result.reason or "Trial timeout")
-            logger.warning("Trial #%d timed out: %s", trial_index, result.reason)
+        elif result.status in ("timeout", "stalled"):
+            self.client.mark_trial_failed(trial_index=trial_index, failed_reason=result.reason or f"Trial {result.status}")
+            logger.warning("Trial #%d %s: %s", trial_index, "stalled" if result.status == "stalled" else "timed out", result.reason)
         else:
             self.client.mark_trial_failed(trial_index=trial_index, failed_reason=result.reason or "Trial error")
             logger.warning("Trial #%d failed: %s", trial_index, result.reason)
@@ -703,7 +814,7 @@ class Experiment(Generic[TConfig]):
 
             ax_trials = _ax_experiment(self.client).trials
             batch_completed = any(
-                ax_trials[idx].status == TrialStatus.COMPLETED
+                ax_trials[idx].status in (TrialStatus.COMPLETED, TrialStatus.EARLY_STOPPED)
                 for idx in trials_batch
                 if idx in ax_trials
             )

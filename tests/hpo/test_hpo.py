@@ -928,3 +928,107 @@ def test_experiment_resumes_bool_choice_with_dependents(tmp_path):
     assert param.dependents == {True: ["extra"]}
     resumed.run(n_trials=3)
     assert len(resumed.client._experiment.trials) == 3
+
+
+@dataclass
+class _XConfig(TrialConfig):
+    x: float = 0.0
+
+
+def _range_template() -> TemplateBase:
+    tpl = TemplateBase("es")
+    tpl.add_range("x", [0.0, 1.0], "float")
+    return tpl
+
+
+def test_experiment_early_stopping_via_reporter(tmp_path):
+    """Partial results reach Ax with their progression; a stop decision ends the trial as
+    EARLY_STOPPED, which counts as terminal and not as a failure."""
+    from ax.core.trial_status import TrialStatus
+
+    seen: list[tuple[int, int]] = []
+
+    def eval_fn(cfg: _XConfig, reporter) -> TrialResult:
+        for step in range(1, 4):
+            metrics = {"y": float(step)}
+            if reporter.report(metrics, step):
+                return TrialResult(status="early_stopped", metrics=metrics)
+            seen.append((cfg.trial_index, step))
+        return TrialResult(status="completed", metrics={"y": 3.0})
+
+    exp = Experiment(
+        name="es",
+        template=_range_template(),
+        objective="y",
+        eval_fn=eval_fn,
+        config_cls=_XConfig,
+        output_dir=str(tmp_path),
+        initialization_budget=4,
+        random_seed=0,
+    )
+    stop_on = {1, 3}
+    exp.client.should_stop_trial_early = lambda trial_index: trial_index in stop_on  # type: ignore[method-assign]
+    exp.early_stopping_strategy = object()  # any strategy: the decision is the stub's
+    exp.run(n_trials=4)
+    trials = exp.client._experiment.trials
+    assert [trials[i].status for i in range(4)] == [
+        TrialStatus.COMPLETED,
+        TrialStatus.EARLY_STOPPED,
+        TrialStatus.COMPLETED,
+        TrialStatus.EARLY_STOPPED,
+    ]
+    assert (0, 3) in seen and all(t not in stop_on for t, _ in seen)
+    assert exp.failure_counts() == {}
+
+
+def test_experiment_real_early_stopping_strategy_accepts_progressions(tmp_path):
+    from ax.early_stopping.strategies import PercentileEarlyStoppingStrategy
+
+    def eval_fn(cfg: _XConfig, reporter) -> TrialResult:
+        y = 0.0
+        for step in range(1, 4):
+            y = cfg.x * step
+            if reporter.report({"y": y}, step):
+                return TrialResult(status="early_stopped", metrics={"y": y})
+        return TrialResult(status="completed", metrics={"y": y})
+
+    exp = Experiment(
+        name="es_real",
+        template=_range_template(),
+        objective="y",
+        eval_fn=eval_fn,
+        config_cls=_XConfig,
+        output_dir=str(tmp_path),
+        initialization_budget=5,
+        random_seed=0,
+        early_stopping_strategy=PercentileEarlyStoppingStrategy(min_progression=1, min_curves=2),
+    )
+    exp.run(n_trials=5)
+    assert len(exp.client._experiment.trials) == 5
+
+
+def test_experiment_failures_csv(tmp_path):
+    def eval_fn(cfg: _XConfig) -> TrialResult:
+        if cfg.trial_index == 1:
+            return TrialResult(status="stalled", reason="no progress for 600s\ntrace", metadata={"failed_run": "fc_a__seed_1"})
+        if cfg.trial_index == 2:
+            raise ValueError("boom")
+        return TrialResult(status="completed", metrics={"y": cfg.x})
+
+    exp = Experiment(
+        name="fail",
+        template=_range_template(),
+        objective="y",
+        eval_fn=eval_fn,
+        config_cls=_XConfig,
+        output_dir=str(tmp_path),
+        initialization_budget=3,
+        random_seed=0,
+    )
+    exp.run(n_trials=1)
+    exp.run(n_trials=2)
+    exp.run(n_trials=3)
+    rows = (tmp_path / "fail" / "failures.csv").read_text().splitlines()
+    assert rows[0] == "trial_index,status,run,reason,duration_sec"
+    assert rows[1].startswith("1,stalled,fc_a__seed_1,no progress for 600s,")
+    assert exp.failure_counts() == {"stalled": 1, "error": 1}

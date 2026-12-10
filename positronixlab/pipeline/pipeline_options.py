@@ -15,6 +15,10 @@ class PipelineOptions(ManagerOptions):
 
     terminate_on_error: bool = True
     timeout_sec: float | None = None
+    # Abort a run whose progress marker (shared env ``Pipeline.HEARTBEAT_ENV_KEY``, set by
+    # plugins through ``Heartbeat``) has not changed for this many seconds (None = off). Unlike
+    # ``timeout_sec`` it never stops a slow run that keeps making progress.
+    heartbeat_sec: float | None = None
     poll_interval: float = 0.25
     status_log_interval: float | None = None
     verbose: bool = False

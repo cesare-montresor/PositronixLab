@@ -7,7 +7,7 @@ from dataclasses import asdict, dataclass, field
 from typing import Any
 
 from positronixlab.hpo.trial_config import TrialConfig
-from positronixlab.pipeline.pipeline import Pipeline
+from positronixlab.pipeline.pipeline import Pipeline, StalledError
 from positronixlab.pipeline.pipeline_options import PipelineOptions
 from positronixlab.utils.telemetry import ResourceMonitor
 from positronixlab.utils.utils import atomic_write_json
@@ -36,7 +36,9 @@ class TrialResult:
     """
     Standardized outcome of executing a single HPO trial.
 
-    - `status`: `"completed"`, `"oom"`, `"timeout"`, or `"error"`.
+    - `status`: `"completed"`, `"early_stopped"` (stopped by the experiment's early-stopping
+      strategy; `metrics` = the last partial values), `"oom"`, `"timeout"`, `"stalled"` (no
+      heartbeat for `PipelineOptions.heartbeat_sec`), or `"error"`.
     - `metrics`: Raw Ax metrics (`float` or `(mean, sem)`). Never pre-negated.
     - `metadata`: Observed bookkeeping (e.g. `epochs_trained`, `best_epoch`, `peak_vram_gb`).
     - `effective_overrides`: Optional post-trial config overrides (e.g. `{"train_epochs": 44}`)
@@ -197,7 +199,7 @@ class TrialPipeline(Pipeline):
         except TimeoutError as exc:
             errors = self.get_errors() if not self._closed else getattr(self, "_last_errors", {})
             return TrialResult(
-                status="timeout",
+                status="stalled" if isinstance(exc, StalledError) else "timeout",
                 duration_sec=time.monotonic() - t0,
                 errors=errors,
                 reason=str(exc),

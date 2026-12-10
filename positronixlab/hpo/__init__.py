@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from positronixlab.hpo.experiment import Experiment
+    from positronixlab.hpo.experiment import Experiment, ProgressReporter
     from positronixlab.hpo.trial_config import TrialConfig
     from positronixlab.hpo.trial_pipeline import (
         MetricValue,
@@ -17,6 +17,7 @@ if TYPE_CHECKING:
 _LAZY_EXPORTS = {
     "Experiment": ("positronixlab.hpo.experiment", "Experiment"),
     "MetricValue": ("positronixlab.hpo.trial_pipeline", "MetricValue"),
+    "ProgressReporter": ("positronixlab.hpo.experiment", "ProgressReporter"),
     "TrialConfig": ("positronixlab.hpo.trial_config", "TrialConfig"),
     "TrialPipeline": ("positronixlab.hpo.trial_pipeline", "TrialPipeline"),
     "TrialResult": ("positronixlab.hpo.trial_pipeline", "TrialResult"),

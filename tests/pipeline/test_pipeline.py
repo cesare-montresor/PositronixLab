@@ -350,3 +350,59 @@ def test_pipeline_shutdown_close_idempotent_and_context_manager(fake_manager):
     pipe.close()
     assert mgr.stop_calls == 1
     assert mgr.close_calls == 1
+
+
+# ---------------------------------------------------------------------------
+# Heartbeat watchdog (WP6)
+# ---------------------------------------------------------------------------
+
+def test_heartbeat_aborts_a_hung_run(fake_manager):
+    from positronixlab.pipeline.pipeline import StalledError
+
+    pipe = _DummyPipeline(
+        PipelineConfig(), PipelineOptions(heartbeat_sec=0.3, poll_interval=0.02), complete_fn=lambda p: False
+    )
+    with pytest.raises(StalledError):
+        pipe.wait()
+
+
+def test_heartbeat_keeps_a_slow_healthy_run(fake_manager):
+    import time
+
+    from positronixlab.pipeline.pipeline import Heartbeat
+
+    start = time.monotonic()
+    state = {"n": 0}
+
+    class _Plugin:
+        def env_set(self, name: str, value: Any, wait: bool = True) -> None:
+            fake_manager[-1].env_set(name, value)
+
+    hb = Heartbeat(_Plugin(), min_interval=0.0)
+
+    def _progressing(_p: _DummyPipeline) -> bool:
+        state["n"] += 1
+        hb.beat()
+        return time.monotonic() - start > 1.0  # 1 s run, 0.3 s heartbeat
+
+    pipe = _DummyPipeline(
+        PipelineConfig(), PipelineOptions(heartbeat_sec=0.3, poll_interval=0.02), complete_fn=_progressing
+    )
+    pipe.wait()
+    assert state["n"] > 10
+
+
+def test_heartbeat_rate_limit():
+    from positronixlab.pipeline.pipeline import Heartbeat
+
+    calls: list[Any] = []
+
+    class _Plugin:
+        def env_set(self, name: str, value: Any, wait: bool = True) -> None:
+            calls.append((name, wait))
+
+    hb = Heartbeat(_Plugin(), min_interval=60.0)
+    hb.beat()
+    hb.beat()
+    hb.beat(force=True)
+    assert calls == [("heartbeat", False), ("heartbeat", False)]
