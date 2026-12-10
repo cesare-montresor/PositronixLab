@@ -85,9 +85,10 @@ def test_calibration_picks_sparsest_threshold_meeting_retention():
     c.unit_labels = {"0": c.unit_labels["l"]}
 
     def eval_fn(m, _loader):
-        # "accuracy" = share of output units of the add cluster pair (0..3) left unmasked
-        w = m[0].weight
-        return float((w[:4].abs().sum(dim=1) > 0).float().mean())
+        # "accuracy" = share of output units of the add cluster pair (0..3) left unsilenced
+        with torch.no_grad():
+            out = m(torch.ones(1, 2))[0]
+        return float((out[:4] != 0).float().mean())
 
     torch.manual_seed(0)
     masks, chosen = calibrate_readout_for_retention(

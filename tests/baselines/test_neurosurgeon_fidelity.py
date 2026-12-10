@@ -60,7 +60,9 @@ def test_linear_masks_match_library_forward(mask_unit: str) -> None:
     torch.manual_seed(0)
     diff, mask = _library_vs_ours(_MLP(), torch.randn(8, 6), mask_unit)
     assert diff < 1e-6
-    assert mask.granularity == ("unit" if mask_unit == "neuron" else "weight")
+    assert mask.granularity == "weight"
+    if mask_unit == "neuron":
+        assert tuple(mask.metadata[NATIVE_SHAPES_KEY]["fc1"]) == (10, 1)
 
 
 @needs_ns
@@ -92,7 +94,8 @@ def test_hf_conv1d_neuron_mask_uses_output_axis() -> None:
     torch.manual_seed(0)
     diff, mask = _library_vs_ours(_GPTLike(), torch.randn(4, 6), "neuron")
     assert diff < 1e-6
-    assert mask.masks["c_fc"].shape == (12,)
+    assert mask.masks["c_fc"].shape == (6, 12)
+    assert tuple(mask.metadata[NATIVE_SHAPES_KEY]["c_fc"]) == (1, 12)
 
 
 @needs_ns
@@ -102,20 +105,21 @@ def test_magnitude_pruning_rejects_neuron_unit() -> None:
 
 
 @pytest.mark.parametrize("mode", ["randomly_sampled", "complement_sampled"])
-def test_unit_mask_random_controls_drop_whole_units(mode: str) -> None:
+def test_unit_mask_random_controls_silence_whole_units(mode: str) -> None:
     model = _MLP().eval()
     keep = torch.zeros(10, dtype=torch.bool)
     keep[:3] = True
     mask = SubnetworkMask(name="u", granularity="unit", masks={"fc1": keep})
     original = model.fc1.weight.detach().clone()
-    with MaskApplier(model, mask, mode=mode, seed=1):
-        zero_rows = (model.fc1.weight == 0).all(dim=1)
-        partially_zero = ((model.fc1.weight == 0).any(dim=1) & ~zero_rows).any()
-        assert int(zero_rows.sum()) == 3
-        assert not bool(partially_zero)
-        if mode == "complement_sampled":
-            assert not bool(zero_rows[:3].any())
-    assert torch.equal(model.fc1.weight, original)
+    x = torch.randn(16, 6)
+    with MaskApplier(model, mask, mode=mode, seed=1) as m:
+        out = m.fc1(x)
+        assert torch.equal(model.fc1.weight, original)  # silencing leaves weights alone
+    silent = (out == 0).all(dim=0)
+    assert int(silent.sum()) == 3
+    if mode == "complement_sampled":
+        assert not bool(silent[:3].any())
+    assert not bool((model.fc1(x) == 0).all(dim=0).any())  # hooks removed on exit
 
 
 def test_native_cs_conv1d_neuron_axis_and_threshold() -> None:

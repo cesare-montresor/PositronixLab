@@ -267,22 +267,18 @@ class NeuroSurgeonWrappedModel(nn.Module):
     def extract_subnetwork_mask(self, name: str = "neurosurgeon") -> Any:
         """Export discovered mask as a canonical :class:`SubnetworkMask`.
 
-        Granularity is ``"unit"`` for neuron masks that are per-output-unit on every layer,
-        else ``"weight"``. Weight masks derived from broadcast neuron masks record the
-        library's native mask shape under ``metadata["native_mask_shapes"]`` so
+        Always ``granularity="weight"`` at full ``weight.shape``: the library's neuron masks
+        gate weight rows and leave biases untouched (unit granularity means activation
+        silencing, the Atlas semantics). Neuron masks record the library's native mask shape
+        under ``metadata["native_mask_shapes"]`` so
         :class:`~positronixlab.tasks.masks.MaskApplier` random controls sample over the
-        library's own mask elements.
+        library's own mask elements (whole units for per-unit masks).
         """
-        from positronixlab.tasks.masks import (
-            NATIVE_SHAPES_KEY,
-            Granularity,
-            SubnetworkMask,
-        )
+        from positronixlab.tasks.masks import NATIVE_SHAPES_KEY, SubnetworkMask
 
         layers = self._extract_layer_masks()
-        as_units = self._neuron_masks_are_units(layers)
-        granularity: Granularity = "unit" if as_units else "weight"
-        binary_masks, raw_scores = self.extract_mask_tensors(binarize=True)
+        binary_masks = {canonical: mask_t > 0.5 for canonical, mask_t, _, _, _ in layers}
+        raw_scores = {canonical: raw for canonical, _, raw, _, _ in layers if raw is not None}
         stats = self.l0_statistics()
         metadata: dict[str, Any] = {
             "method": f"neurosurgeon:{self.mask_method}",
@@ -290,13 +286,13 @@ class NeuroSurgeonWrappedModel(nn.Module):
             "l0": stats.get("total_l0"),
             "max_l0": stats.get("max_l0"),
         }
-        if self.mask_unit == "neuron" and not as_units:
+        if self.mask_unit == "neuron":
             metadata[NATIVE_SHAPES_KEY] = {
                 canonical: tuple(int(d) for d in ns) for canonical, _, _, ns, _ in layers
             }
         return SubnetworkMask(
             name=name,
-            granularity=granularity,
+            granularity="weight",
             masks=binary_masks,
             scores=raw_scores if raw_scores else None,
             metadata=metadata,

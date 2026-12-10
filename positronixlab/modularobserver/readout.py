@@ -210,6 +210,82 @@ def infer_layer_readouts(
     return result
 
 
+@dataclass(frozen=True)
+class UnitConsumer:
+    """The weight layer that reads one maskable layer's units as its input.
+
+    Input feature ``j`` of ``consumer`` comes from unit ``j // features_per_unit`` of the
+    producer (1 for dense -> dense and conv -> conv; ``H * W`` for a conv flattened into a
+    ``nn.Linear``).
+    """
+
+    producer: str
+    consumer: str
+    features_per_unit: int = 1
+
+
+def _is_weight_layer(module: nn.Module | None) -> bool:
+    return isinstance(module, (nn.Linear, nn.modules.conv._ConvNd))
+
+
+def infer_unit_consumers(model: nn.Module, layer_names: Iterable[str]) -> dict[str, UnitConsumer]:
+    """Per layer, the ``nn.Linear`` / conv layer that consumes its units, from a ``torch.fx`` trace.
+
+    From each layer, follows its single consumer through activations, the layer's readout norm
+    (:func:`infer_layer_readouts`), dropout, pooling and reshapes, and stops at the first
+    weight layer. A residual add, several consumers or any other op ends the chain without a
+    consumer: then a silenced unit does not silence a whole input column downstream. Layers
+    whose consumer's input size does not match (grouped convs, mismatched flatten) are left out.
+    Untraceable models give an empty dict.
+    """
+    names = list(layer_names)
+    modules = dict(model.named_modules())
+    try:
+        import torch.fx
+
+        graph = torch.fx.symbolic_trace(model).graph
+    except Exception as exc:  # noqa: BLE001 - untraceable models: no consumers
+        logger.warning("Unit consumers: model is not fx-traceable (%s)", exc)
+        return {}
+
+    readouts = infer_layer_readouts(model, names)
+    wanted = set(names)
+    result: dict[str, UnitConsumer] = {}
+    for node in graph.nodes:
+        if node.op != "call_module" or str(node.target) not in wanted:
+            continue
+        layer = str(node.target)
+        units = _out_units(modules.get(layer))
+        if units is None:
+            continue
+        cur = node
+        consumer: str | None = None
+        while len(cur.users) == 1:
+            nxt = next(iter(cur.users))
+            if nxt.op == "call_module" and _is_weight_layer(modules.get(str(nxt.target))):
+                consumer = str(nxt.target)
+                break
+            kind, info = _classify(nxt, modules)
+            # a norm re-adds its shift to silenced units unless it is the readout norm, after
+            # which silencing happens (``MaskApplier``)
+            if kind == "norm" and info != readouts[layer].norm:
+                break
+            if kind not in ("act", "norm", "pass"):
+                break
+            cur = nxt
+        if consumer is None:
+            continue
+        cmod = modules[consumer]
+        if isinstance(cmod, nn.Linear):
+            n_in = int(cmod.in_features)
+            if n_in % units != 0:
+                continue
+            result[layer] = UnitConsumer(layer, consumer, n_in // units)
+        elif int(getattr(cmod, "groups", 1)) == 1 and int(cmod.in_channels) == units:  # type: ignore[union-attr]
+            result[layer] = UnitConsumer(layer, consumer, 1)
+    return result
+
+
 def _apply_norm_eval(x: Tensor, bn: nn.modules.batchnorm._BatchNorm) -> Tensor:
     """BatchNorm in eval mode, functionally (no running-stat update, whatever ``bn.training``)."""
     use_batch_stats = bn.running_mean is None or bn.running_var is None

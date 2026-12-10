@@ -1,4 +1,5 @@
-"""MaskApplier(ablate_norm=...): weight-only masks by default, BN channel silenced on request."""
+"""MaskApplier on conv + BN: weight masks are weight-only by default (BN channel silenced on
+request with ``ablate_norm``); unit masks silence the channel after the BN."""
 
 from __future__ import annotations
 
@@ -34,12 +35,16 @@ def _params(model: nn.Module) -> dict[str, torch.Tensor]:
     return {k: v.detach().clone() for k, v in model.state_dict().items()}
 
 
+def _unit_rows(units: list[bool]) -> torch.Tensor:
+    return torch.tensor(units).reshape(-1, 1, 1, 1).expand(len(units), 3, 3, 3).clone()
+
+
 @pytest.mark.parametrize("ablate_norm", [False, True])
 def test_zero_ablate_with_and_without_norm(ablate_norm: bool) -> None:
     model = _conv_bn()
     before = _params(model)
     x = torch.randn(2, 3, 5, 5)
-    mask = SubnetworkMask(name="m", granularity="unit", masks={"0": torch.tensor([True, False, False, False])})
+    mask = SubnetworkMask(name="m", granularity="weight", masks={"0": _unit_rows([True, False, False, False])})
     with MaskApplier(model, mask, mode="zero_ablate", ablate_norm=ablate_norm):
         out = _pre_relu(model, x)
     ref = _pre_relu(model, x)
@@ -54,12 +59,29 @@ def test_retain_silences_units_outside_mask() -> None:
     model = _conv_bn()
     x = torch.randn(2, 3, 5, 5)
     keep = torch.tensor([True, False, True, False])
-    mask = SubnetworkMask(name="m", granularity="unit", masks={"0": keep})
+    mask = SubnetworkMask(name="m", granularity="weight", masks={"0": _unit_rows(keep.tolist())})
     with MaskApplier(model, mask, mode="retain", ablate_norm=True):
         out = _pre_relu(model, x)
         assert torch.equal(model[1].weight[~keep], torch.zeros(2))
     assert torch.equal(out[:, ~keep], torch.zeros_like(out[:, ~keep]))
     assert torch.allclose(out[:, keep], _pre_relu(model, x)[:, keep], atol=1e-6)
+
+
+@pytest.mark.parametrize("mode", ["retain", "zero_ablate"])
+def test_unit_mask_silences_after_norm(mode: str) -> None:
+    model = _conv_bn()
+    before = _params(model)
+    x = torch.randn(2, 3, 5, 5)
+    keep = torch.tensor([True, False, True, False])
+    mask = SubnetworkMask(name="m", granularity="unit", masks={"0": keep})
+    off = ~keep if mode == "retain" else keep
+    with MaskApplier(model, mask, mode=mode, ablate_norm=False):
+        out = _pre_relu(model, x)
+        full = model(x)
+        assert all(torch.equal(before[k], v) for k, v in model.state_dict().items())
+    assert torch.equal(out[:, off], torch.zeros_like(out[:, off]))
+    assert torch.equal(full[:, off], torch.zeros_like(full[:, off]))
+    assert torch.allclose(out[:, ~off], _pre_relu(model, x)[:, ~off], atol=1e-6)
 
 
 def test_partially_masked_unit_keeps_its_norm() -> None:

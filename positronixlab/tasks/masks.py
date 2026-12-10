@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import math
+import weakref
 import zlib
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
@@ -427,6 +428,24 @@ def _sample_random_binary_mask(
     return out
 
 
+_READOUT_CACHE: weakref.WeakKeyDictionary[nn.Module, dict[tuple[str, ...], dict[str, Any]]] = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def _silencing_hook(off: torch.Tensor, unit_dim: int) -> Any:
+    """Forward hook zeroing the units in ``off`` along ``unit_dim`` of the module output."""
+
+    def hook(_module: nn.Module, _inputs: Any, output: torch.Tensor) -> torch.Tensor:
+        if unit_dim == -1:
+            view = off
+        else:
+            view = off.reshape((1, -1) + (1,) * (output.ndim - 2))
+        return output.masked_fill(view.to(output.device), 0)
+
+    return hook
+
+
 class MaskApplier:
     """Leak-free context manager applying a :class:`SubnetworkMask` to any ``nn.Module``.
 
@@ -439,12 +458,20 @@ class MaskApplier:
     - ``"complement_sampled"``: zero a random subset of mask elements of the same cardinality drawn
       strictly from ``~mask`` (raises ``ValueError`` if ``mask`` covers more than half the layer).
 
+    **Unit masks silence activations.** A ``granularity="unit"`` mask is not projected onto
+    weights: a forward hook zeroes the removed units' outputs at the point the Atlas reads them
+    (``modularobserver.infer_layer_readouts``): after the layer's BatchNorm when it has one,
+    otherwise the layer output. ReLU / leaky ReLU (and tanh, GELU, SiLU) map 0 to 0, so the
+    unit emits exact zeros downstream whether the Atlas scores pre- or post-activation; a conv
+    unit feeding a residual add is silenced before the add. ``bias_mode`` and ``ablate_norm``
+    do not apply to this path. ``random_ablate`` is the exception: it replaces the unit's
+    incoming weights with random ones (a replacement control, not a removal).
+
     Random controls sample at the mask's *native* granularity, matching NeuroSurgeon's
     ``_sample_mask_randomly`` / ``_sample_mask_from_complement``:
 
-    - ``granularity="unit"``: whole output units are sampled (per layer, as many units as the mask
-      has active units) and then expanded to every weight of the unit. With ``bias_mode="mask"``
-      the biases of exactly the sampled units are zeroed too.
+    - ``granularity="unit"``: whole units are sampled (per layer, as many units as the mask has
+      active units) and silenced.
     - ``granularity="weight"`` with ``metadata["native_mask_shapes"][layer]`` (broadcast masks such
       as NeuroSurgeon conv neuron masks ``(out, 1, kh, kw)``): sampling runs over the native mask
       elements, which are then broadcast to ``weight.shape``. Falls back to weight-level sampling
@@ -453,9 +480,9 @@ class MaskApplier:
 
     Sampling is deterministic per layer given ``seed``.
 
-    Supports ``bias_mode``:
+    Supports ``bias_mode`` (weight masks only):
     - ``"keep"`` (default): mask weights only (matches published weight-only SOTA baselines).
-    - ``"mask"``: also mask ``mod.bias`` at unit granularity so ablated units emit exact zeros.
+    - ``"mask"``: also mask ``mod.bias`` of the units the weight mask covers.
       Note that downstream ``BatchNorm``/``LayerNorm`` layers are not masked unless explicitly
       present in ``mask``; their affine shift can still produce non-zero outputs for zeroed units.
 
@@ -468,7 +495,7 @@ class MaskApplier:
     so it outputs exact zeros there.
 
     Guarantees exact restoration of original weights (and biases, and BatchNorm affine
-    parameters) even if an exception is raised.
+    parameters), and removal of the silencing hooks, even if an exception is raised.
     """
 
     def __init__(
@@ -501,6 +528,8 @@ class MaskApplier:
         self._backups: dict[str, torch.Tensor] = {}
         self._bias_backups: dict[str, torch.Tensor] = {}
         self._norm_backups: dict[str, tuple[torch.Tensor, torch.Tensor]] = {}
+        self._hooks: list[torch.utils.hooks.RemovableHandle] = []
+        self.silenced_units: dict[str, torch.Tensor] = {}  # unit path: layer -> units zeroed
 
     def __enter__(self) -> nn.Module:
         try:
@@ -510,7 +539,56 @@ class MaskApplier:
             raise
         return self.model
 
+    def _layer_generator(self, layer_name: str, device: torch.device) -> torch.Generator | None:
+        if self.seed is None:
+            return None
+        gen = torch.Generator(device=device)
+        gen.manual_seed((self.seed + zlib.crc32(layer_name.encode("utf-8"))) & 0x7FFFFFFF)
+        return gen
+
+    def _apply_silencing(self) -> None:
+        """Unit masks: zero the removed units' outputs at their readout point (forward hooks)."""
+        from positronixlab.modularobserver.readout import infer_layer_readouts
+
+        modules = dict(self.model.named_modules())
+        layers = [n for n in self.mask.masks if n not in self.exclude_layers and n in modules]
+        per_model = _READOUT_CACHE.setdefault(self.model, {})
+        key = tuple(sorted(layers))
+        readouts = per_model.get(key)
+        if readouts is None:  # one fx trace per model and layer set (calibration loops re-enter)
+            readouts = per_model[key] = infer_layer_readouts(self.model, layers)
+        hooked: set[int] = set()
+        for layer_name in layers:
+            readout = readouts[layer_name]
+            target = modules[readout.norm] if readout.norm else modules[layer_name]
+            if id(target) in hooked:  # shared module: first mask wins
+                continue
+            hooked.add(id(target))
+            weight = getattr(modules[layer_name], "weight", None)
+            device = weight.device if isinstance(weight, torch.Tensor) else torch.device("cpu")
+            m = self.mask.masks[layer_name].to(device).bool().reshape(-1)
+            if self.mode == "retain":
+                off = ~m
+            elif self.mode == "zero_ablate":
+                off = m
+            else:  # randomly_sampled / complement_sampled
+                off = _sample_random_binary_mask(
+                    tuple(m.shape),
+                    int(m.sum().item()),
+                    device,
+                    generator=self._layer_generator(layer_name, device),
+                    eligible_mask=~m if self.mode == "complement_sampled" else None,
+                )
+            self.silenced_units[layer_name] = off
+            if not bool(off.any()):
+                continue
+            unit_dim = 1 if readout.unit_kind == "channel" else -1
+            self._hooks.append(target.register_forward_hook(_silencing_hook(off, unit_dim)))
+
     def _apply(self) -> None:
+        if self.mask.granularity == "unit" and self.mode != "random_ablate":
+            self._apply_silencing()
+            return
         weight_mask = self.mask.to_weight_mask(self.model)
         modules = dict(self.model.named_modules())
         seen_ptrs: set[int] = set()
@@ -534,15 +612,8 @@ class MaskApplier:
 
                 self._backups[layer_name] = weight.data.detach().clone()
                 m = m_bool.to(weight.device)
-                gen = None
-                if self.seed is not None:
-                    gen = torch.Generator(device=weight.device)
-                    layer_seed = (
-                        self.seed + zlib.crc32(layer_name.encode("utf-8"))
-                    ) & 0x7FFFFFFF
-                    gen.manual_seed(layer_seed)
+                gen = self._layer_generator(layer_name, weight.device)
 
-                sampled_units: torch.Tensor | None = None
                 removed: torch.Tensor | None = None  # weights set to zero (ablate_norm)
 
                 if self.mode == "retain":
@@ -559,7 +630,7 @@ class MaskApplier:
                         rand_w.normal_(0.0, 0.02, generator=gen)
                     weight.data.copy_(torch.where(m, rand_w, weight.data))
                 elif self.mode in ("randomly_sampled", "complement_sampled"):
-                    native, is_unit = self._native_sampling_space(layer_name, m, weight, mod)
+                    native = self._native_sampling_space(layer_name, m, weight)
                     n_active = int(native.sum().item())
                     sampled = _sample_random_binary_mask(
                         tuple(native.shape),
@@ -568,13 +639,7 @@ class MaskApplier:
                         generator=gen,
                         eligible_mask=~native if self.mode == "complement_sampled" else None,
                     )
-                    if sampled.shape == weight.shape:
-                        ablate = sampled
-                    elif is_unit:
-                        ablate = _broadcast_unit_mask_to_weight(sampled, weight, mod)
-                        sampled_units = sampled
-                    else:
-                        ablate = sampled.expand_as(weight)
+                    ablate = sampled if sampled.shape == weight.shape else sampled.expand_as(weight)
                     removed = ablate
                     weight.data.masked_fill_(ablate, 0)
 
@@ -599,11 +664,7 @@ class MaskApplier:
                             else:
                                 u_m = None
 
-                            if sampled_units is not None and sampled_units.shape == bias.shape:
-                                # Unit-granularity random control: drop the biases of exactly
-                                # the sampled units so whole units are removed.
-                                bias.data.masked_fill_(sampled_units, 0)
-                            elif u_m is not None:
+                            if u_m is not None:
                                 if self.mode == "retain":
                                     bias.data.masked_fill_(~u_m, 0)
                                 elif self.mode == "zero_ablate":
@@ -663,27 +724,21 @@ class MaskApplier:
         layer_name: str,
         m: torch.Tensor,
         weight: torch.Tensor,
-        mod: nn.Module,
-    ) -> tuple[torch.Tensor, bool]:
-        """Return ``(native_mask, is_unit)``: the elements random controls sample over.
-
-        ``native_mask`` is the unit vector for unit masks, the broadcast native mask for
-        weight masks with a recorded native shape, and ``m`` itself otherwise.
-        """
-        if self.mask.granularity == "unit":
-            unit_m = self.mask.masks.get(layer_name)
-            if unit_m is not None and unit_m.ndim == 1 and unit_m.shape != weight.shape:
-                return unit_m.to(weight.device).bool(), True
-            return m, False
+    ) -> torch.Tensor:
+        """The elements random controls sample over: the broadcast native mask for weight masks
+        with a recorded native shape, ``m`` itself otherwise."""
         native_shapes = self.mask.metadata.get(NATIVE_SHAPES_KEY) or {}
         native_shape = native_shapes.get(layer_name)
         if native_shape is not None and tuple(native_shape) != tuple(weight.shape):
             reduced = _reduce_to_native(m, tuple(int(d) for d in native_shape))
             if reduced is not None:
-                return reduced, False
-        return m, False
+                return reduced
+        return m
 
     def _restore(self) -> None:
+        for handle in self._hooks:
+            handle.remove()
+        self._hooks.clear()
         modules = dict(self.model.named_modules())
         with torch.no_grad():
             for layer_name, orig_w in reversed(list(self._backups.items())):

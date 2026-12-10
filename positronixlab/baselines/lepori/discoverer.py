@@ -14,7 +14,7 @@ import torch.nn.utils.parametrize as parametrize
 
 from positronixlab.baselines.base import get_maskable_layer_names
 from positronixlab.tasks.discoverer import SubnetworkDiscoverer, unpack_batch
-from positronixlab.tasks.masks import SubnetworkMask
+from positronixlab.tasks.masks import NATIVE_SHAPES_KEY, SubnetworkMask
 
 
 class _ContSparseMaskParametrization(nn.Module):
@@ -118,6 +118,7 @@ class ContinuousSparsificationDiscoverer(SubnetworkDiscoverer):
         )
         modules = dict(work_model.named_modules())
         mask_modules: dict[str, _ContSparseMaskParametrization] = {}
+        weight_shapes: dict[str, tuple[int, ...]] = {}
 
         for layer_name in layers:
             mod = modules.get(layer_name)
@@ -131,6 +132,7 @@ class ContinuousSparsificationDiscoverer(SubnetworkDiscoverer):
                 device=weight.device,
                 out_axis=1 if type(mod).__name__ == "Conv1D" else 0,
             )
+            weight_shapes[layer_name] = tuple(weight.shape)
             parametrize.register_parametrization(mod, "weight", pm)
             pm.train(True)
             mask_modules[layer_name] = pm
@@ -192,22 +194,18 @@ class ContinuousSparsificationDiscoverer(SubnetworkDiscoverer):
             last_task_loss = ep_loss / max(1, n_batches)
             temp *= temp_mult
 
-        granularity = "unit" if self.mask_unit == "neuron" else "weight"
+        # Neuron masks gate weight rows (biases untouched), so they are exported as weight
+        # masks broadcast to ``weight.shape``, with the learned per-unit shape recorded for
+        # the random controls. Unit granularity means activation silencing (Atlas).
+        binary_masks = {
+            k: pm.binary_mask().detach().expand(weight_shapes[k]).clone()
+            for k, pm in mask_modules.items()
+        }
+        raw_scores = {k: pm.scores.detach().clone() for k, pm in mask_modules.items()}
+        native_meta: dict[str, Any] = {}
         if self.mask_unit == "neuron":
-            binary_masks = {
-                k: pm.binary_mask().detach().reshape(-1).clone()
-                for k, pm in mask_modules.items()
-            }
-            raw_scores = {
-                k: pm.scores.detach().reshape(-1).clone()
-                for k, pm in mask_modules.items()
-            }
-        else:
-            binary_masks = {
-                k: pm.binary_mask().detach().clone() for k, pm in mask_modules.items()
-            }
-            raw_scores = {
-                k: pm.scores.detach().clone() for k, pm in mask_modules.items()
+            native_meta[NATIVE_SHAPES_KEY] = {
+                k: tuple(int(d) for d in pm.scores.shape) for k, pm in mask_modules.items()
             }
 
         self.last_stats = {
@@ -219,10 +217,11 @@ class ContinuousSparsificationDiscoverer(SubnetworkDiscoverer):
         }
         return SubnetworkMask(
             name=mask_name,
-            granularity=granularity,  # type: ignore[arg-type]
+            granularity="weight",
             masks=binary_masks,
             scores=raw_scores,
             metadata={
+                **native_meta,
                 "method": self.name,
                 "mask_unit": self.mask_unit,
                 "l0_lambda": self.l0_lambda,

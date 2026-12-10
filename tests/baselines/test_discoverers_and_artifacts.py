@@ -66,7 +66,8 @@ def test_csordas_and_native_continuous_sparsification_discoverers() -> None:
         backend="native",
     )
     m_ln = lepori_n.discover(model, fast_loader, mask_name="lepori:n")
-    assert m_ln.granularity == "unit"
+    assert m_ln.granularity == "weight"  # neuron masks gate weight rows
+    assert "native_mask_shapes" in m_ln.metadata
     assert lepori_n.last_stats["backend"] == "native_fast"
 
 

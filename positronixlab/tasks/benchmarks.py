@@ -162,14 +162,67 @@ MaskPolicy = Literal["single", "split", "both"]
 ABLATE_MODES: frozenset[str] = frozenset({"zero_ablate", "random_ablate"})
 
 
+def _counted_weights(model: nn.Module, mask: SubnetworkMask) -> dict[str, tuple[nn.Module, torch.Tensor]]:
+    """``{name: (module, weight)}`` of the counted layers: every ``nn.Linear`` / conv (output
+    layer included), plus any other masked module with a weight."""
+    out: dict[str, tuple[nn.Module, torch.Tensor]] = {}
+    for name, mod in model.named_modules():
+        weight = getattr(mod, "weight", None)
+        counted = isinstance(mod, (nn.Linear, nn.modules.conv._ConvNd)) or name in mask.masks
+        if counted and isinstance(weight, torch.Tensor):
+            out[name] = (mod, weight)
+    return out
+
+
+def _active_weight_count(mask: SubnetworkMask, model: nn.Module) -> tuple[int, int]:
+    """``(active, total)`` weights, counted as Csordás et al. and Lepori et al. do.
+
+    ``total``: every weight of every ``nn.Linear`` / conv layer, output layer included, biases
+    excluded. Weight masks: the 1s of the mask, unmasked layers count in full. Unit masks: a
+    silenced unit prunes its incoming weights (its row) and its outgoing weights (its column in
+    the layer that consumes it, ``modularobserver.infer_unit_consumers``; none across a
+    residual add, where the skip path still carries the input).
+    """
+    layers = _counted_weights(model, mask)
+    total = sum(int(w.numel()) for _, w in layers.values())
+    if mask.granularity == "weight":
+        active = 0
+        for name, (_, w) in layers.items():
+            w_m = mask.masks.get(name)
+            active += int(w_m.sum().item()) if w_m is not None and w_m.numel() == w.numel() else int(w.numel())
+        return active, total
+
+    from positronixlab.modularobserver.readout import infer_unit_consumers
+
+    unit_masks = {n: m.reshape(-1).bool().cpu() for n, m in mask.masks.items()}
+    col_masks: dict[str, torch.Tensor] = {}
+    for producer, uc in infer_unit_consumers(model, list(unit_masks)).items():
+        col_masks[uc.consumer] = unit_masks[producer].repeat_interleave(uc.features_per_unit)
+    active = 0
+    for name, (mod, w) in layers.items():
+        if type(mod).__name__ == "Conv1D" and w.ndim == 2:  # HF Conv1D: (in, out)
+            n_out, n_in = int(w.shape[1]), int(w.shape[0])
+        else:
+            n_out, n_in = int(w.shape[0]), int(w.shape[1]) if w.ndim > 1 else 1
+        per = int(w.numel()) // max(n_out * n_in, 1)
+        rows = unit_masks.get(name)
+        cols = col_masks.get(name)
+        n_rows = int(rows.sum().item()) if rows is not None and rows.numel() == n_out else n_out
+        n_cols = int(cols.sum().item()) if cols is not None and cols.numel() == n_in else n_in
+        active += n_rows * n_cols * per
+    return active, total
+
+
 def _mask_counts(mask: SubnetworkMask, model: nn.Module) -> dict[str, Any]:
-    """Compute unit-level and weight-level active counts & sparsities."""
-    unit_mask = mask.to_unit_mask()
-    weight_mask = mask.to_weight_mask(model)
+    """Unit-level and weight-level active counts & sparsities.
+
+    Units: the mask's layers (weight masks: a unit is active while any of its weights is).
+    Weights: see :func:`_active_weight_count`.
+    """
+    unit_mask = mask.to_unit_mask(model=model)
     active_units = int(unit_mask.l0())
     total_units = int(unit_mask.max_l0())
-    active_weights = int(weight_mask.l0())
-    total_weights = int(weight_mask.max_l0())
+    active_weights, total_weights = _active_weight_count(mask, model)
     return {
         "active_units": active_units,
         "total_units": total_units,
@@ -178,7 +231,7 @@ def _mask_counts(mask: SubnetworkMask, model: nn.Module) -> dict[str, Any]:
         "active_weights": active_weights,
         "total_weights": total_weights,
         "masked_weights": total_weights - active_weights,
-        "weight_sparsity": float(weight_mask.sparsity()),
+        "weight_sparsity": 1.0 - active_weights / total_weights if total_weights else 0.0,
     }
 
 

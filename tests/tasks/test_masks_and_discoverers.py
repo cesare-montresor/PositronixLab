@@ -99,22 +99,24 @@ def test_mask_applier_modes_and_exact_restoration(mode):
         },
     )
 
-    with MaskApplier(mlp, unit_mask, mode=mode, seed=123):
+    x = torch.randn(16, 8)
+    with torch.no_grad(), MaskApplier(mlp, unit_mask, mode=mode, seed=123):
         w0 = mlp.layers[0].weight.detach()
-        if mode == "retain":
-            assert torch.equal(w0[:4], orig_w0[:4])
-            assert (w0[4:] == 0).all()
-        elif mode == "zero_ablate":
-            assert (w0[:4] == 0).all()
-            assert torch.equal(w0[4:], orig_w0[4:])
-        elif mode == "random_ablate":
+        h = mlp.layers[0](x)
+        silent = (h == 0).all(dim=0)
+        if mode == "random_ablate":  # replacement control: incoming weights randomised
             assert not torch.equal(w0[:4], orig_w0[:4])
             assert torch.equal(w0[4:], orig_w0[4:])
+        else:  # unit masks silence activations; weights untouched
+            assert torch.equal(w0, orig_w0)
+        if mode == "retain":
+            assert silent.tolist() == [False] * 4 + [True] * 8
+        elif mode == "zero_ablate":
+            assert silent.tolist() == [True] * 4 + [False] * 8
         elif mode == "randomly_sampled":
-            assert int((w0 == 0).sum().item()) == 4 * 8
+            assert int(silent.sum()) == 4
         elif mode == "complement_sampled":
-            assert torch.equal(w0[:4], orig_w0[:4])
-            assert int((w0[4:] == 0).sum().item()) == 4 * 8
+            assert int(silent.sum()) == 4 and not bool(silent[:4].any())
 
     # Guaranteed exact restoration after exit
     assert torch.equal(mlp.layers[0].weight, orig_w0)
@@ -173,9 +175,10 @@ def test_neurosurgeon_discoverer_continuous_sparsification_and_neuron_mode():
         epochs=2,
     )
     u_mask = ns_neuron.discover(mlp, loader, mask_name="ns_neuron")
-    assert u_mask.granularity == "unit"
-    assert u_mask.masks["layers.0"].shape == (12,)
-    assert u_mask.masks["layers.1"].shape == (3,)
+    assert u_mask.granularity == "weight"  # neuron masks gate weight rows (biases untouched)
+    assert u_mask.masks["layers.0"].shape == mlp.layers[0].weight.shape
+    assert tuple(u_mask.metadata["native_mask_shapes"]["layers.1"]) == (3, 1)
+    assert u_mask.to_unit_mask().masks["layers.0"].shape == (12,)
     assert torch.equal(mlp.layers[0].weight, orig_w0)
 
 
@@ -254,10 +257,10 @@ def test_mask_applier_tied_weights_restored():
     orig_w = model.a.weight.detach().clone()
     mask = SubnetworkMask(
         name="tied",
-        granularity="unit",
+        granularity="weight",
         masks={
-            "a": torch.tensor([True, False, True, False]),
-            "b": torch.tensor([False, True, False, True]),
+            "a": torch.tensor([True, False, True, False]).unsqueeze(1).expand(4, 4),
+            "b": torch.tensor([False, True, False, True]).unsqueeze(1).expand(4, 4),
         },
     )
     with MaskApplier(model, mask, mode="retain"):
@@ -273,13 +276,19 @@ def test_mask_applier_handles_nonfinite_weights_without_nan():
     orig_w = lin.weight.detach().clone()
     mask = SubnetworkMask(
         name="keep_second",
-        granularity="unit",
-        masks={"": torch.tensor([False, True])},
+        granularity="weight",
+        masks={"": torch.tensor([[False] * 3, [True] * 3])},
     )
     with MaskApplier(lin, mask, mode="retain"):
         assert torch.all(lin.weight[0] == 0)
         assert not torch.isnan(lin.weight).any()
     assert torch.equal(lin.weight, orig_w)
+
+    # unit masks silence the output: exact zeros even when the unit's input is infinite
+    unit = SubnetworkMask(name="u", granularity="unit", masks={"": torch.tensor([False, True])})
+    with torch.no_grad(), MaskApplier(lin, unit, mode="retain"):
+        y = lin(torch.ones(2, 3))
+    assert torch.all(y[:, 0] == 0)
 
 
 def test_mask_applier_bias_mode_mask_zeroes_ablated_unit_output_and_restores():
@@ -289,11 +298,8 @@ def test_mask_applier_bias_mode_mask_zeroes_ablated_unit_output_and_restores():
     orig_w = lin.weight.detach().clone()
     orig_b = lin.bias.detach().clone()
 
-    mask = SubnetworkMask(
-        name="ablate_unit_1",
-        granularity="unit",
-        masks={"": torch.tensor([True, False, True])},
-    )
+    rows = torch.tensor([True, False, True]).unsqueeze(1).expand(3, 4)
+    mask = SubnetworkMask(name="ablate_unit_1", granularity="weight", masks={"": rows})
     x = torch.randn(8, 4)
 
     # Default bias_mode="keep" leaves bias intact (matches weight-only SOTA baselines)
@@ -315,4 +321,10 @@ def test_mask_applier_bias_mode_mask_zeroes_ablated_unit_output_and_restores():
 
     # Exact restoration of both weights and biases
     assert torch.equal(lin.weight, orig_w)
+    assert torch.equal(lin.bias, orig_b)
+
+    # Unit masks silence regardless of bias_mode: act(b) never leaks
+    unit = SubnetworkMask(name="u", granularity="unit", masks={"": torch.tensor([True, False, True])})
+    with torch.no_grad(), MaskApplier(lin, unit, mode="retain", bias_mode="keep"):
+        assert torch.all(lin(x)[:, 1] == 0)
     assert torch.equal(lin.bias, orig_b)
