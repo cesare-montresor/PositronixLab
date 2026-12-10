@@ -37,7 +37,7 @@ import torch.nn as nn
 
 from positronixlab.modelprobe import ModelProbe, UnboundedPolicy, make_2d_reducer
 from positronixlab.modularcluster.labels import cluster_ids as real_cluster_ids
-from positronixlab.spacemath.scoring import get_scorer
+from positronixlab.spacemath.scoring import get_scorer, signed_power_transform
 from positronixlab.spacemath.types import ActivationType
 from positronixlab.tasks.discoverer import unpack_batch
 from positronixlab.tasks.masks import MaskApplier, SubnetworkMask
@@ -52,21 +52,25 @@ def scorer_active_fn(
     score_method: str = "quantile",
     active_q: float = 0.8,
     relu_zero_guard: bool = False,
+    signed_power: bool = False,
     **score_kwargs: Any,
 ) -> ActiveFn:
     """Active units = positive score under a ``spacemath`` scorer (the embedding's on/off split).
 
     Every scorer maps on-units to a strictly positive score and off-units to a negative one,
     so this reproduces exactly the split used to train the embedding. ``score_kwargs`` go to
-    the scorer (e.g. ``top_k_factor``, ``top_k_min``, ``top_k_max``).
+    the scorer (e.g. ``top_k_factor``, ``top_k_min``, ``top_k_max``). ``signed_power``: the
+    scorer sees ``x |x|``, as the embedding does with ``modular_space_signed_power``. Stateful
+    scorers run without state here (``sign_preserving_unit_running`` -> per-batch unit scale):
+    their on/off split is the sign, which does not depend on the scale.
     """
     scorer = get_scorer(score_method)
 
     def _active(act2d: torch.Tensor) -> torch.Tensor:
-        return (
-            scorer(act2d.float(), active_q=active_q, relu_zero_guard=relu_zero_guard, **score_kwargs)
-            > 0
-        )
+        x = act2d.float()
+        if signed_power:
+            x = signed_power_transform(x)
+        return scorer(x, active_q=active_q, relu_zero_guard=relu_zero_guard, **score_kwargs) > 0
 
     return _active
 

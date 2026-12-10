@@ -50,11 +50,14 @@ class SpaceStepSpec:
     top_k_factor: float | None = None
     top_k_min: str = "log2"
     top_k_max: float = 0.5
+    signed_power: bool = False  # score x |x| instead of x
+    scale_ema_decay: float = 0.99  # sign_preserving_unit_running, per 256 samples
 
     # Weighting stage
     weight_method: str = "raw"
     freq_alpha: float = 0.0
-    freq_ema_decay: float = 0.99
+    freq_ema_decay: float = 0.99  # per 256 samples (spacemath.scoring.batch_decay)
+    phi_ramp: bool = False  # phi weighting: raw -> phi over training (progress)
 
     # Contrast stage
     # "distance_log" | "distance_linear" | "softmax_ce" | "simclr" | "margin" | "spectral" | "xclr"
@@ -135,6 +138,9 @@ _CONFIG_KEY_MAP: dict[str, str] = {
     "modular_space_top_k_factor": "top_k_factor",
     "modular_space_top_k_min": "top_k_min",
     "modular_space_top_k_max": "top_k_max",
+    "modular_space_signed_power": "signed_power",
+    "modular_space_scale_ema_decay": "scale_ema_decay",
+    "modular_space_phi_ramp": "phi_ramp",
     "modular_space_weighting": "weight_method",
     "modular_space_freq_alpha": "freq_alpha",
     "modular_space_freq_ema_decay": "freq_ema_decay",
@@ -186,9 +192,10 @@ class SpaceStep:
         layer_type: str = "linear",
         activation_fn: nn.Module | None = None,
         pre_reduced: bool = False,
+        scorer_state: dict[str, Tensor] | None = None,
     ) -> Tensor:
         """Convert raw layer activations into [-1, 1] unit scores using this spec
-        (``pre_reduced``: see ``activations_to_scores``)."""
+        (``pre_reduced``, ``scorer_state``: see ``activations_to_scores``)."""
         s = self.spec
         return activations_to_scores(
             activations,
@@ -207,6 +214,9 @@ class SpaceStep:
             top_k_max=s.top_k_max,
             eps=s.eps,
             pre_reduced=pre_reduced,
+            signed_power=s.signed_power,
+            scorer_state=scorer_state,
+            scale_decay=s.scale_ema_decay,
         )
 
     def compute_loss(
@@ -219,9 +229,11 @@ class SpaceStep:
         clusters_labels: Tensor | None = None,
         unit_mask: Tensor | None = None,
         enable_cluster: bool = True,
+        progress: float | None = None,
     ) -> tuple[Tensor, dict[str, Tensor]]:
         """
         Compute the composite loss and per-component metrics dict for one batch.
+        ``progress`` (training progress in [0, 1]) drives the phi ramp (``phi_ramp``).
 
         Args:
             positions: (U, D) unit embeddings.
@@ -244,6 +256,7 @@ class SpaceStep:
             stats=stats,
             ema_freq=ema_freq,
             freq_alpha=s.freq_alpha,
+            phi_lambda=progress if (s.phi_ramp and progress is not None) else None,
         )
 
         total_loss = zero

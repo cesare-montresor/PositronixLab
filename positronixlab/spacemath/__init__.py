@@ -59,8 +59,10 @@ from positronixlab.spacemath.reducers import (
     resolve_channel_reducer,
 )
 from positronixlab.spacemath.scoring import (
+    EMA_REFERENCE_BATCH,
     SCORERS,
     activations_to_scores,
+    batch_decay,
     get_scorer,
     participation_k,
     relative_k,
@@ -71,12 +73,14 @@ from positronixlab.spacemath.scoring import (
     score_sign_preserving_batch,
     score_sign_preserving_row,
     score_sign_preserving_unit,
+    score_sign_preserving_unit_running,
     score_softmax,
     score_top_k,
     score_unit_top_k,
     score_zscore_batch,
     score_zscore_row,
     scorer_reducer_kwargs,
+    signed_power_transform,
 )
 from positronixlab.spacemath.sigreg import (
     SIGREG_METHODS,
@@ -177,6 +181,10 @@ __all__ = [
     "score_zscore_row",
     "score_zscore_batch",
     "score_sign_preserving_unit",
+    "score_sign_preserving_unit_running",
+    "signed_power_transform",
+    "batch_decay",
+    "EMA_REFERENCE_BATCH",
     "participation_k",
     "relative_k",
     "score_batch_top_k",

@@ -14,6 +14,7 @@ from positronixlab.modularspace.early_stopping import (
     SpaceEarlyStopper,
 )
 from positronixlab.modularspace.space_step import SpaceStep, SpaceStepSpec
+from positronixlab.spacemath.scoring import batch_decay
 from positronixlab.spacemath.space_type import SpaceType
 from positronixlab.spacemath.types import ActivationType
 from positronixlab.spacemath.weighting import stats_update_, stats_update_ema_
@@ -134,6 +135,9 @@ class LayerSpace:
         self.top_k_factor = None if tkf is None else float(tkf)
         self.top_k_min = str(getattr(config, "modular_space_top_k_min", "log2"))
         self.top_k_max = float(getattr(config, "modular_space_top_k_max", 0.5))
+        self.signed_power = bool(getattr(config, "modular_space_signed_power", False))
+        self.scale_ema_decay = float(getattr(config, "modular_space_scale_ema_decay", 0.99))
+        self.phi_ramp = bool(getattr(config, "modular_space_phi_ramp", False))
 
         # Weighting stage
         self.weight_method = str(_pick(weight_method, "modular_space_weighting", "raw")).strip().lower()
@@ -217,9 +221,12 @@ class LayerSpace:
             top_k_factor=self.top_k_factor,
             top_k_min=self.top_k_min,
             top_k_max=self.top_k_max,
+            signed_power=self.signed_power,
+            scale_ema_decay=self.scale_ema_decay,
             weight_method=self.weight_method,
             freq_alpha=self.freq_alpha,
             freq_ema_decay=self.freq_ema_decay,
+            phi_ramp=self.phi_ramp,
             contrast_method=self.contrast_method,
             loss_on=self.loss_on,
             loss_off=self.loss_off,
@@ -257,6 +264,11 @@ class LayerSpace:
         self.stats: dict[str, Tensor] = {}
         self.ema_freq: dict[str, Tensor] = {}
         self._ema_seeded: set[str] = set()  # phi: the running rate starts at the first batch's
+        self.scorer_state: dict[str, dict[str, Tensor]] = {}  # stateful scorers, per layer
+        # training progress (phi ramp): batches seen this epoch / in the previous epoch
+        self._space_epochs = max(1, int(getattr(config, "space_epochs", 1)))
+        self._batches_this_epoch: dict[str, int] = {}
+        self._batches_per_epoch: dict[str, int] = {}
         self.optimizers: dict[str, torch.optim.Optimizer] = {}
         self.schedulers: dict[str, torch.optim.lr_scheduler.LRScheduler] = {}
 
@@ -348,6 +360,7 @@ class LayerSpace:
             layer_type=layer_info.get("layer_type", "linear"),
             activation_fn=layer_info.get("activation", None),
             pre_reduced=bool(layer_info.get("pre_reduced", False)),
+            scorer_state=self.scorer_state.setdefault(layer_id, {}),
         )
         return scores.detach().clone()
 
@@ -380,6 +393,7 @@ class LayerSpace:
         clusters_labels: Tensor | None = None,
         unit_mask: Tensor | None = None,
         enable_cluster: bool = True,
+        progress: float | None = None,
     ) -> tuple[Tensor, dict[str, Tensor]]:
         """Conditionally compute all enabled contrast and auxiliary loss terms."""
         return self._step.compute_loss(
@@ -390,7 +404,16 @@ class LayerSpace:
             clusters_labels=clusters_labels,
             unit_mask=unit_mask,
             enable_cluster=enable_cluster,
+            progress=progress,
         )
+
+    def progress(self, layer_id: str) -> float:
+        """Training progress of ``layer_id`` in [0, 1]: (epoch + fraction of the epoch done) /
+        ``space_epochs``. The fraction uses the previous epoch's batch count, so it is 0
+        throughout the first epoch."""
+        n_prev = self._batches_per_epoch.get(layer_id, 0)
+        frac = self._batches_this_epoch.get(layer_id, 0) / n_prev if n_prev > 0 else 0.0
+        return min(1.0, (self.current_epoch + min(frac, 1.0)) / self._space_epochs)
 
     def process_scores(
         self,
@@ -415,7 +438,7 @@ class LayerSpace:
                 stats_update_ema_(ema, scores, decay=0.0)
                 self._ema_seeded.add(layer_id)
             else:
-                stats_update_ema_(ema, scores, decay=self.freq_ema_decay)
+                stats_update_ema_(ema, scores, decay=batch_decay(self.freq_ema_decay, scores.shape[0]))
 
         loss, metrics = self.compute_loss(
             positions,
@@ -425,7 +448,9 @@ class LayerSpace:
             clusters_labels=clusters_labels,
             unit_mask=unit_mask,
             enable_cluster=self._cluster_enabled_for_layer(layer_id),
+            progress=self.progress(layer_id),
         )
+        self._batches_this_epoch[layer_id] = self._batches_this_epoch.get(layer_id, 0) + 1
 
         if loss.requires_grad and not self.early_stopper.is_frozen(layer_id):
             optimizer.zero_grad(set_to_none=True)
@@ -450,6 +475,10 @@ class LayerSpace:
     ) -> dict[str, LayerStopDecision]:
         """Advance epoch state, step per-layer LR schedulers, and run collapse early stopping."""
         self.current_epoch = int(epoch) + 1
+        for lid, n in self._batches_this_epoch.items():
+            if n > 0:
+                self._batches_per_epoch[lid] = n
+        self._batches_this_epoch = {}
         if silhouettes:
             self._layer_silhouettes.update({k: float(v) for k, v in silhouettes.items()})
 

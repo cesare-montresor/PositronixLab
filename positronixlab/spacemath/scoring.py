@@ -279,6 +279,53 @@ def score_sign_preserving_unit(values: Tensor, eps: float = 1e-8, **kwargs) -> T
     return _sign_preserving(values, pos, neg, eps)
 
 
+EMA_REFERENCE_BATCH = 256
+"""EMA horizons are defined in samples: a decay ``d`` is the per-batch decay at this batch
+size, and a batch of ``B`` samples decays by ``d ** (B / EMA_REFERENCE_BATCH)``."""
+
+
+def batch_decay(decay: float, batch_size: int, reference: int = EMA_REFERENCE_BATCH) -> float:
+    """Per-batch EMA decay for ``batch_size`` samples, from the decay at ``reference`` samples."""
+    return float(decay) ** (max(1, int(batch_size)) / float(reference))
+
+
+def score_sign_preserving_unit_running(
+    values: Tensor,
+    eps: float = 1e-8,
+    state: dict[str, Tensor] | None = None,
+    scale_decay: float = 0.99,
+    **kwargs,
+) -> Tensor:
+    """As ``sign_preserving_unit``, but each unit's positive / negative scale is a running EMA
+    of its per-batch maxima, kept across batches and epochs in ``state`` (seeded from the first
+    batch; ``scale_decay`` per 256 samples, see ``batch_decay``). The unit is measured against
+    its own habits over the data seen so far, not against the current batch, so a sample's
+    score does not depend on which other samples share its batch. On/off is the sign (firing on
+    ReLU output) as in every sign-preserving scorer; scores are clipped to [-1, 1].
+    Without ``state`` it is ``sign_preserving_unit``.
+    """
+    pos_b = values.detach().clamp_min(0.0).amax(dim=0)
+    neg_b = (-values.detach()).clamp_min(0.0).amax(dim=0)
+    if state is None:
+        pos, neg = pos_b, neg_b
+    else:
+        with torch.no_grad():
+            if "pos" not in state:
+                state["pos"], state["neg"] = pos_b.clone(), neg_b.clone()
+            else:
+                d = batch_decay(scale_decay, values.shape[0])
+                state["pos"].mul_(d).add_(pos_b, alpha=1.0 - d)
+                state["neg"].mul_(d).add_(neg_b, alpha=1.0 - d)
+        pos, neg = state["pos"], state["neg"]
+    return _sign_preserving(values, pos.unsqueeze(0), neg.unsqueeze(0), eps).clamp(-1.0, 1.0)
+
+
+def signed_power_transform(values: Tensor) -> Tensor:
+    """x -> x |x|: monotone, so the order of units (top-k, sign) is kept while large responses
+    are stretched relative to small ones."""
+    return values * values.abs()
+
+
 def score_sign_preserving_batch(values: Tensor, eps: float = 1e-8, **kwargs) -> Tensor:
     """As ``sign_preserving_row``, one scale for the whole batch: samples with stronger
     responses weigh more."""
@@ -299,12 +346,14 @@ SCORERS: dict[str, Callable[..., Tensor]] = {
     "sign_preserving_row": score_sign_preserving_row,
     "sign_preserving_batch": score_sign_preserving_batch,
     "sign_preserving_unit": score_sign_preserving_unit,
+    "sign_preserving_unit_running": score_sign_preserving_unit_running,
     "batch_top_k": score_batch_top_k,
     "unit_top_k": score_unit_top_k,
     "participation_k": score_participation_k,
     # ReLU-output names of the same scorers (they score silent units -1 on non-negative input)
     "firing_row": score_sign_preserving_row,
     "firing_unit": score_sign_preserving_unit,
+    "firing_unit_running": score_sign_preserving_unit_running,
     "firing_batch": score_sign_preserving_batch,
     "softmax": score_softmax,
     "zscore_row": score_zscore_row,
@@ -365,8 +414,15 @@ def activations_to_scores(
     top_k_max: float = 0.5,
     eps: float = 1e-8,
     pre_reduced: bool = False,
+    signed_power: bool = False,
+    scorer_state: dict[str, Tensor] | None = None,
+    scale_decay: float = 0.99,
 ) -> Tensor:
     """Convert raw layer activations into standardized [-1, 1] unit scores (bs, U).
+
+    ``signed_power``: score ``x |x|`` instead of ``x`` (after the activation and reducer).
+    ``scorer_state`` / ``scale_decay``: running state of stateful scorers
+    (``sign_preserving_unit_running``), owned by the caller, one dict per layer.
 
     ``pre_reduced=True``: ``activations`` are already the (bs, U) unit values of a readout
     (``modularobserver.make_readout_transform``: norm, activation and spatial reducer applied
@@ -396,6 +452,9 @@ def activations_to_scores(
             ),
         )
 
+    if signed_power:
+        values = signed_power_transform(values)
+
     effective_method = (
         "softmax"
         if (not pre_reduced and apply_activation and isinstance(activation_fn, nn.Softmax))
@@ -411,4 +470,6 @@ def activations_to_scores(
         top_k_min=top_k_min,
         top_k_max=top_k_max,
         eps=eps,
+        state=scorer_state,
+        scale_decay=scale_decay,
     )

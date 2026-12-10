@@ -58,7 +58,13 @@ class LayerSpaceConfig(BaseConfig):
     modular_space_top_k_factor: float | None = None
     modular_space_top_k_min: str = "log2"
     modular_space_top_k_max: float = 0.5
-    modular_space_freq_ema_decay: float = 0.99
+    modular_space_freq_ema_decay: float = 0.99  # per 256 samples (spacemath.scoring.batch_decay)
+    # score x |x| instead of x (after the activation, before the scorer)
+    modular_space_signed_power: bool = False
+    # sign_preserving_unit_running: EMA decay of each unit's scale, per 256 samples
+    modular_space_scale_ema_decay: float = 0.99
+    # phi weighting: (1 - lambda) raw + lambda phi, lambda = training progress 0 -> 1
+    modular_space_phi_ramp: bool = False
 
     # Contrast / repulsion extras
     modular_space_margin: float = 1.0

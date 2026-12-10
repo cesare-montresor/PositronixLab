@@ -96,7 +96,8 @@ def test_layerspace_seeds_the_phi_rate_from_the_first_batch():
     assert torch.allclose(space.ema_freq["l0"], torch.tensor([1.0, 0.25, 0.0, 0.0]))
     second = -torch.ones(4, 4)
     space.process_scores("l0", second)  # later batches: the running average
-    assert torch.allclose(space.ema_freq["l0"], torch.tensor([0.9, 0.225, 0.0, 0.0]))
+    d = 0.9 ** (4 / 256)  # the decay is per 256 samples; this batch has 4
+    assert torch.allclose(space.ema_freq["l0"], torch.tensor([1.0, 0.25, 0.0, 0.0]) * d)
 
 
 def test_model_space_accepts_phi():

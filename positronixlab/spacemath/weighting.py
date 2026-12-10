@@ -203,9 +203,14 @@ def weight_phi(
     ema_freq: Tensor | None = None,
     threshold: float = 0.0,
     min_freq: float = 1e-3,
+    phi_lambda: float | None = None,
     **kwargs,
 ) -> tuple[Tensor, Tensor]:
     """Chance-corrected (phi) weights: standardised on/off activity, split by sign.
+
+    ``phi_lambda`` (ramp, ``LayerSpace`` passes the training progress): the weights are
+    ``(1 - lambda) raw + lambda phi``, so training starts from the raw magnitudes, while the
+    on-rates are still being estimated, and ends on pure phi. None: pure phi.
 
     With x_bi = 1[unit i on in sample b] and p_i its on-rate, z_bi = (x_bi - p_i) / sqrt(p_i (1 - p_i))
     and mean_b z_bi z_bj = phi_ij, the phi correlation of units i and j (the statistic the
@@ -231,7 +236,12 @@ def weight_phi(
         p = x.mean(dim=0)
     p = p.detach().to(device=scores.device, dtype=scores.dtype).clamp(min_freq, 1.0 - min_freq)
     z = (x - p) / torch.sqrt(p * (1.0 - p))
-    return z.clamp_min(0.0), (-z).clamp_min(0.0)
+    w_on, w_off = z.clamp_min(0.0), (-z).clamp_min(0.0)
+    if phi_lambda is None:
+        return w_on, w_off
+    lam = min(max(float(phi_lambda), 0.0), 1.0)
+    r_on, r_off = weight_raw(scores, threshold=threshold)
+    return (1.0 - lam) * r_on + lam * w_on, (1.0 - lam) * r_off + lam * w_off
 
 
 WEIGHTERS: dict[str, Callable[..., tuple[Tensor, Tensor]]] = {
