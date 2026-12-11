@@ -115,3 +115,20 @@ Format: **date — what** (repo) · setup · outcome · evidence · decision.
 - Change: `weighting="phi"`: z = (x − p)/√(p(1−p)) on binary activity, w_on = z⁺, w_off = z⁻ (mean z_i z_j = phi_ij). p = running on-rate (LayerSpace allocates `ema_freq`, seeded with the first batch), else cumulative `stats`, else the batch (ModelSpace: slots come and go, batch rate). Borrows the control's statistic, never its output.
 - Check (planted: modules A, B alternate, 4 independent hubs on 95% of the time, 5 seeds, no SIGReg): xclr hub–module cosine 0.41 → 0.11, A–B 0.02 → −0.30 (within 0.43 → 0.28); spectral A–B 0.25 → 0.08, hubs stay attached (0.79 → 0.73); distance_log already separates, hubs closer to neutral (−0.14 → −0.01). Test: `tests/spacemath/test_weighting_phi.py`.
 - Outcome: not run on models yet. Next: add `phi` to the Phase 2 weighting choices (after the current server run) and test on FC models in AtlasSubnetworks.
+
+**2026-12-10 — Phase 2 review: method, metrics and search rebuilt** (PositronixLab + AtlasCompose; plan `AtlasCompose/paper/md/11_phase2_review_plan.md`, WP1–WP8)
+- Motivation: the exploratory server run (2026-12-07/08) gave whole-layer Atlas masks (selectivity ≈ 0): with readout rate 0.25 and `cluster_active_fraction` 0.2 every cluster counted as active for every subtask, and the robust aggregate with MNIST ≈ 0 left the objective flat. Selectivity up to ~0.5 existed on add_mul_1d, never with retain drop < 0.05.
+- Changes:
+  - Masks: Atlas unit masks silence activations (a removed unit still emitted act(b) before); weights counted as Csordás / Lepori.
+  - Scoring: atomic labels with composite masks, exact calibrated 95% retention, every mask scored on every atom; Lepori score, Csordás Table 1 layout, class-removal drops.
+  - Objectives: unit sparsity + Q (phi co-activation graph), with the constraint Lepori score ≥ 0.5; per preset mean − std, then mean over presets.
+  - Embedding: bounded forces + anchor; regularisers by level; running unit scale, signed power, phi ramp; `range` dim rule; coordinate lr.
+  - Search: one hierarchical stage (screening removed). Out of the search, kept in the library: `batch_top_k`, `unit_top_k`, `sign_preserving_unit`, `quantile`, `zscore_*`, `distance_linear`, `uniform` / `inv_freq` / `inv_freq_both` weightings (batch-relative activity, or no evidence they help). `unsup_q_act` removed (replaced by `atlas_q`).
+  - Runtime: heartbeat instead of wall-clock limits, Ax early stopping, `failures.csv`, final pick by re-running the top Pareto trials with other seeds.
+  - Validation: Phases 3–5 at the tuned operating point; random controls (same-size `randomly_sampled` / `complement_sampled`) for every method; `random_ablate` not used (random values do not suit binary masks).
+- Outcome: pending the re-run (fresh `output/phase2_tuning` … `phase5_ablation`).
+- Decision: earlier retain / ablation / weight-sparsity numbers are not comparable with the new ones.
+
+**2026-12-11 — Calibration fallback for noise-heavy clusterings** (PositronixLab `tasks/cluster_readout.py`; AtlasCompose Phase 2 smoke run on CPU)
+- Finding: noise units (-1) are never in a mask, and calibration kept the densest readout when even every cluster missed 95%. A trial with 18–50% noise kept 62–82% of the accuracy yet scored unit sparsity 0.19–0.55 (MNIST: half the units discarded as noise), the best objective of the smoke run; only the Lepori constraint made it infeasible, and only indirectly (identical all-cluster atom masks, Lepori score 0).
+- Decision: `full_layer_fallback=True` (default): such a label gets the whole layers, noise included; masks record `calibration_reached`. AtlasCompose adds the constraint `atlas_retention_ratio >= 0.93` and logs `atlas_calibration_reached_frac`.
