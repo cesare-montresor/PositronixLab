@@ -96,6 +96,35 @@ def test_calibration_picks_sparsest_threshold_meeting_retention():
     )
     assert chosen["a"] == pytest.approx(0.8)  # K0 and K1 needed; 0.85 keeps only K0
     assert masks["a"].metadata["calibrated_readout_threshold"] == pytest.approx(0.8)
+    assert masks["a"].metadata["calibration_reached"] is True
+
+
+def test_calibration_falls_back_to_the_whole_layer_when_noise_carries_accuracy():
+    """Unit 6 is noise (never in a readout); if accuracy needs it, the target is unreachable
+    with clusters only and the label gets the whole layer instead of the densest readout."""
+    from positronixlab.tasks.cluster_readout import calibrate_readout_for_retention
+
+    model = nn.Sequential(nn.Linear(2, 7))
+    c = _counts([[9, 1], [8, 7], [0, 9]], [10, 10])
+    c.counts = {"0": c.counts["l"]}
+    c.cluster_ids = {"0": c.cluster_ids["l"]}
+    c.unit_labels = {"0": c.unit_labels["l"]}
+
+    def eval_fn(m, _loader):  # "accuracy" = output unit 6 (the noise unit) not silenced
+        with torch.no_grad():
+            return float(m(torch.ones(1, 2))[0, 6] != 0)
+
+    torch.manual_seed(0)
+    masks, _ = calibrate_readout_for_retention(
+        c, model, {"a": [None], "b": [None]}, eval_fn, mode="rate", target_retention_ratio=0.95
+    )
+    assert masks["a"].masks["0"].all() and masks["a"].metadata["calibration_reached"] is False
+    assert masks["a"].metadata["calibration_fallback"] == "full_layer"
+    kept, _ = calibrate_readout_for_retention(
+        c, model, {"a": [None], "b": [None]}, eval_fn, mode="rate", target_retention_ratio=0.95,
+        full_layer_fallback=False,
+    )
+    assert not kept["a"].masks["0"][6]  # the earlier rule: densest readout, noise left out
 
 
 def test_count_pass_on_tiny_model():

@@ -460,15 +460,22 @@ def _retained_accuracy(
         return float(eval_fn(model, loader))
 
 
+def _full_layer_mask(mask: SubnetworkMask) -> SubnetworkMask:
+    """Every unit of the mask's layers (noise / dead units included): the calibration fallback."""
+    full = {lid: torch.ones_like(m, dtype=torch.bool) for lid, m in mask.masks.items()}
+    meta = {**mask.metadata, "calibration_fallback": "full_layer"}
+    return SubnetworkMask(name=mask.name, granularity=mask.granularity, masks=full, metadata=meta)
+
+
 def _search_threshold(
     build: Callable[[float], SubnetworkMask],
     accuracy: Callable[[SubnetworkMask], float],
     cands: list[float],
     target: float,
-) -> tuple[int, SubnetworkMask, int]:
+) -> tuple[int, SubnetworkMask, int, bool]:
     """Index of the highest candidate (``cands`` descending) whose mask reaches ``target``,
     by binary search assuming accuracy is monotone; the last one if none does.
-    Returns ``(index, mask, evaluations)``."""
+    Returns ``(index, mask, evaluations, reached)``."""
     cache: dict[int, tuple[float, SubnetworkMask]] = {}
 
     def acc(i: int) -> float:
@@ -479,7 +486,8 @@ def _search_threshold(
 
     last = len(cands) - 1
     pick = last
-    if acc(last) >= target:
+    reached = acc(last) >= target
+    if reached:
         lo, hi = 0, last  # invariant: cands[hi] passes
         while lo < hi:
             mid = (lo + hi) // 2
@@ -489,7 +497,7 @@ def _search_threshold(
                 lo = mid + 1
         pick = hi
     acc(pick)
-    return pick, cache[pick][1], len(cache)
+    return pick, cache[pick][1], len(cache), reached
 
 
 def calibrate_readout_for_retention(
@@ -503,6 +511,7 @@ def calibrate_readout_for_retention(
     thresholds: Iterable[float] | None = None,
     drop_layers: Iterable[str] = (),
     ablate_norm: bool = False,
+    full_layer_fallback: bool = True,
 ) -> tuple[dict[str, SubnetworkMask], dict[str, float]]:
     """Per label, the sparsest readout whose retained accuracy is >= ratio x base accuracy.
 
@@ -510,8 +519,13 @@ def calibrate_readout_for_retention(
     statistic (:func:`readout_candidates`), so the search is exact, not limited to a grid.
     Lowering the threshold only adds clusters, so retained accuracy is taken as monotone in
     it and the highest passing threshold is found by binary search (about log2(#candidates)
-    evaluations instead of one per candidate); if even the lowest one misses the target it is
-    kept. ``drop_layers`` (e.g. the output layer) are removed from every mask. ``ablate_norm``
+    evaluations instead of one per candidate). If even the lowest one (every cluster) misses
+    the target, the label falls back to the whole layers, noise / dead units included
+    (``full_layer_fallback``, default True): units left out as noise count as removable only
+    when removing them costs no accuracy, so a clustering that discards active units as noise
+    is not scored as sparse. ``False`` keeps the densest readout instead (the earlier rule).
+    Each mask records ``calibration_reached`` (the target was met by a readout, not the
+    fallback). ``drop_layers`` (e.g. the output layer) are removed from every mask. ``ablate_norm``
     reaches ``MaskApplier`` (no effect on unit masks, which silence after the norm).
     Returns ``(masks, chosen_threshold_per_label)``; each mask's metadata records the target,
     the threshold and the number of evaluations.
@@ -529,12 +543,15 @@ def calibrate_readout_for_retention(
         cands = grid if grid is not None else readout_candidates(counts, mode, name)
         if not cands:
             cands = [0.0]
-        pick, pick_m, n_evals = _search_threshold(
+        pick, pick_m, n_evals, reached = _search_threshold(
             lambda t, name=name: _label_readout(counts, mode, t, name, drop),
             lambda m, loader=loader: _retained_accuracy(model, m, loader, eval_fn, ablate_norm),
             cands,
             target,
         )
+        if not reached and full_layer_fallback:
+            pick_m = _full_layer_mask(pick_m)
+        pick_m.metadata["calibration_reached"] = bool(reached)
         pick_m.metadata["calibrated_target_retention_ratio"] = float(target_retention_ratio)
         pick_m.metadata["calibrated_readout_threshold"] = float(cands[pick])
         pick_m.metadata["calibration_evals"] = n_evals

@@ -84,10 +84,11 @@ def test_binary_search_equals_linear_walk_on_monotone_accuracy(seed: int) -> Non
     acc = dict(zip(cands, sorted(rng.random() for _ in range(n)), strict=True))
     target = rng.random()
     linear = next((i for i, t in enumerate(cands) if acc[t] >= target), n - 1)
-    pick, mask, evals = _search_threshold(
+    pick, mask, evals, reached = _search_threshold(
         lambda t: _u(f"{t}", [1]), lambda m: acc[float(m.name)], cands, target
     )
     assert pick == linear
+    assert reached == any(acc[t] >= target for t in cands)
     assert evals <= max(2, n.bit_length() + 2)
 
 
