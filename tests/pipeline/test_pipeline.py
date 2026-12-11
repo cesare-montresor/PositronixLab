@@ -406,3 +406,10 @@ def test_heartbeat_rate_limit():
     hb.beat()
     hb.beat(force=True)
     assert calls == [("heartbeat", False), ("heartbeat", False)]
+
+
+def test_pipeline_options_start_timeout_reaches_the_plugin_manager():
+    from positronixlab.pipeline import PipelineOptions
+
+    assert PipelineOptions().to_manager_kwargs()["timeout_start"] == 60.0
+    assert PipelineOptions(timeout_start=5.0).to_manager_kwargs()["timeout_start"] == 5.0

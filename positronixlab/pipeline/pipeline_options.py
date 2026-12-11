@@ -13,6 +13,10 @@ class PipelineOptions(ManagerOptions):
     with pipeline-level polling, error-handling, and debug timeout controls.
     """
 
+    # Plugin start (parallelazy default 10 s): a spawned worker imports torch and the plugin's
+    # dependencies (FAISS, scikit-learn: ~3.5 s idle); with several pipelines starting at once
+    # (AtlasCompose Phase 2 workers) 10 s was exceeded and runs failed at load.
+    timeout_start: float = 60.0
     terminate_on_error: bool = True
     timeout_sec: float | None = None
     # Abort a run whose progress marker (shared env ``Pipeline.HEARTBEAT_ENV_KEY``, set by
