@@ -161,6 +161,8 @@ def test_dim_from_range():
     assert dim_from_range(256, 0.0) == 8
     assert dim_from_range(256, 1.0) == 32
     assert dim_from_range(256, 0.5) == 16
+    assert dim_from_range(256, 1.0, max_factor=4.0) == 64
+    assert dim_from_range(256, 0.0, max_factor=4.0) == 8
     # tiny layer: d_max = min(n - 1, ceil(2 sqrt n)) < d_min -> d_max
     assert dim_from_range(4, 0.5) == 3
 

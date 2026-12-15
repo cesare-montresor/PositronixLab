@@ -139,6 +139,7 @@ class LayerSpace:
         self.scale_ema_decay = float(getattr(config, "modular_space_scale_ema_decay", 0.99))
         self.phi_ramp = bool(getattr(config, "modular_space_phi_ramp", False))
         self.dim_t = float(getattr(config, "modular_space_dim_t", 0.5))
+        self.dim_max_factor = float(getattr(config, "modular_space_dim_max_factor", 2.0))
         self.lr_rule = str(getattr(config, "modular_space_lr_rule", "fixed")).strip().lower()
         if self.lr_rule not in ("fixed", "coordinate"):
             raise ValueError(f"Unknown modular_space_lr_rule {self.lr_rule!r}. Expected 'fixed' or 'coordinate'.")
@@ -317,7 +318,7 @@ class LayerSpace:
         if self.dim_rule == "fixed":
             return int(self.config.modular_space_size)
         if self.dim_rule == "range":
-            return dim_from_range(num_cus, self.dim_t)
+            return dim_from_range(num_cus, self.dim_t, self.dim_max_factor)
         if self.dim_rule == "sqrt":
             raw = round(self.dim_factor * math.sqrt(max(1, num_cus)))
             return max(self.dim_min, min(self.dim_max, int(raw)))
@@ -624,13 +625,13 @@ class LayerSpace:
         return decisions
 
 
-def dim_from_range(n_units: int, t: float) -> int:
+def dim_from_range(n_units: int, t: float, max_factor: float = 2.0) -> int:
     """Space size for a layer of ``n_units``: geometric interpolation, by ``t`` in [0, 1], between
-    d_min = max(4, ceil(log2 n)) and d_max = min(n - 1, ceil(2 sqrt n)) (d_max when the range
-    is empty, as for very small layers)."""
+    d_min = max(4, ceil(log2 n)) and d_max = min(n - 1, ceil(max_factor sqrt n)) (d_max when the
+    range is empty, as for very small layers)."""
     n = max(2, int(n_units))
     d_min = max(4, math.ceil(math.log2(n)))
-    d_max = max(1, min(n - 1, math.ceil(2.0 * math.sqrt(n))))
+    d_max = max(1, min(n - 1, math.ceil(float(max_factor) * math.sqrt(n))))
     if d_max < d_min:
         return d_max
     t = min(1.0, max(0.0, float(t)))

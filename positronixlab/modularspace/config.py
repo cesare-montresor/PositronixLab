@@ -97,8 +97,9 @@ class LayerSpaceConfig(BaseConfig):
     modular_space_lr_scale_by_dim: bool = False
 
     # Space size: dim_rule "range" -> d = round(d_min (d_max / d_min)^t), d_min = max(4, ceil(log2 n)),
-    # d_max = min(n - 1, ceil(2 sqrt n)), t = modular_space_dim_t in [0, 1]
+    # d_max = min(n - 1, ceil(f sqrt n)), f = modular_space_dim_max_factor, t = modular_space_dim_t in [0, 1]
     modular_space_dim_t: float = 0.5
+    modular_space_dim_max_factor: float = 2.0
     # lr rule: "fixed" (lr as given) | "coordinate" (lr x coordinate scale: sphere lr / sqrt(D),
     # Euclidean N(0, I) lr)
     modular_space_lr_rule: str = "fixed"
