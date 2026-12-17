@@ -29,6 +29,7 @@ from positronixlab.baselines.csordas.datasets import (
     cifar10_class_removal,
 )
 from positronixlab.baselines.csordas.models import (
+    CsordasBlockFeedforwardModel,
     CsordasConvModel,
     CsordasFeedforwardModel,
     CsordasLSTMModel,
@@ -259,12 +260,12 @@ class ModelLoader:
     ) -> dict[str, Any]:
         """Infer architecture I/O dimensions from ``dp`` without overriding explicit kwargs.
 
-        Currently populates defaults for ``csordas:mlp``, ``csordas:conv``,
+        Currently populates defaults for ``csordas:mlp`` (and ``csordas:block_mlp``), ``csordas:conv``,
         ``csordas:resnet110``, and ``csordas:lstm``; other architectures pass
         ``model_kwargs`` through unchanged.
         """
         kwargs = dict(model_kwargs or {})
-        if arch == "csordas:mlp":
+        if arch in ("csordas:mlp", "csordas:block_mlp"):
             kwargs.setdefault("n_inputs", dp.num_features)
             kwargs.setdefault("n_outputs", dp.num_classes)
             kwargs.setdefault("layer_sizes", [128, 64])
@@ -380,6 +381,13 @@ ModelLoader.register(
     task_type="classification",
     builder=CsordasFeedforwardModel,
     description="Csordas et al. FeedforwardModel (TupleArithmetic / AddMul / PermutedMNIST)",
+)
+ModelLoader.register(
+    arch="csordas:block_mlp",
+    source="csordas",
+    task_type="classification",
+    builder=CsordasBlockFeedforwardModel,
+    description="Csordas MLP split into n_blocks independent sub-networks (unit-level positive control)",
 )
 ModelLoader.register(
     arch="csordas:conv",

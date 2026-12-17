@@ -20,6 +20,7 @@ from positronixlab.tasks import (
     protocol_metrics,
     removed_atom_masks,
 )
+from positronixlab.tasks.benchmarks import atom_chance
 from positronixlab.tasks.cluster_readout import _search_threshold
 
 
@@ -143,3 +144,23 @@ def test_class_removal_atoms_get_the_lepori_score() -> None:
     out = protocol_metrics(rows, proto, {}, {})
     assert out["lepori_score"] == pytest.approx(0.9 - 0.1)
     assert "cr_target_drop" not in out
+
+
+def test_class_removal_atom_chance_is_the_pooled_task_rate() -> None:
+    """A class split holds one class (own majority rate 1.0, which would clamp every Lepori
+    score to 0); class_removal atoms take the whole task's rate, pair atoms keep their own."""
+    torch.manual_seed(0)
+    model = nn.Sequential(nn.Linear(2, 4), nn.ReLU(), nn.Linear(4, 3)).eval()
+    x = torch.randn(30, 2)
+    loaders = {f"class_{c}": [(x[: 10 * (c + 1)], torch.full((10 * (c + 1),), c))] for c in range(2)}
+    assert atom_chance(loaders, "class_removal") == {"class_0": pytest.approx(2 / 3), "class_1": pytest.approx(2 / 3)}
+    assert atom_chance(loaders, "pair") == {}
+
+    atoms = {"class_0": _u("c0", [1, 1, 0, 0]), "class_1": _u("c1", [0, 0, 1, 1])}
+    full = {"all": [(x, torch.cat([torch.zeros(10), torch.ones(20)]).long())]}
+    report = ModularityBenchmark(mask_policy="single").compare_methods(
+        model, {"atlas": atoms}, full, label_loaders=loaders,
+        protocol={"kind": "class_removal", "atoms": ["class_0", "class_1"], "removed": {}},
+    )
+    assert report.chance["class_0"] == pytest.approx(2 / 3)
+    assert report.chance["all"] == pytest.approx(2 / 3)  # composites keep their own split's rate

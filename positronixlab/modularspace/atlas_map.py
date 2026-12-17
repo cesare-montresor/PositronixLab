@@ -1,7 +1,8 @@
 """The trained Atlas as an artifact: the "map" of a model, saved like a checkpoint.
 
 Per layer: final unit positions in the embedding, the cluster labels and centroids used for the
-masks, the clustering metric, and optionally each unit's activity rate per label. With the
+masks, the clustering metric, and optionally per label: each unit's activity rate, mean / std
+value and within-sample rank distribution, and the same per cluster. With the
 configuration that produced it, a saved map lets clustering, readouts and geometry analyses be
 re-run offline without retraining the Atlas.
 
@@ -32,8 +33,19 @@ class LayerMap:
     best_k: int | None = None
     best_score: float | None = None  # clustering silhouette
     unit_rate: torch.Tensor | None = None  # (U, L) fraction of label-c samples where unit is active
+    unit_mean: torch.Tensor | None = None  # (U, L) mean value of the unit on label-c samples
+    unit_std: torch.Tensor | None = None  # (U, L) its standard deviation
+    unit_rank_dist: torch.Tensor | None = None  # (U, L, B) its within-sample rank distribution (0 = top)
+    cluster_ids: torch.Tensor | None = None  # (K,) cluster id of each row of the cluster_* tables
+    cluster_rate: torch.Tensor | None = None  # (K, L) share of label-c samples with the cluster active
+    cluster_unit_rate: torch.Tensor | None = None  # (K, L) mean firing rate of its units
+    cluster_mean: torch.Tensor | None = None  # (K, L) mean value of its units
+    cluster_rank_dist: torch.Tensor | None = None  # (K, L, B) mean rank distribution of its units
 
     def to_dict(self) -> dict[str, Any]:
+        def t(x: torch.Tensor | None) -> torch.Tensor | None:
+            return None if x is None else x.detach().cpu().float()
+
         return {
             "positions": self.positions.detach().cpu().float(),
             "labels": self.labels.detach().cpu().long(),
@@ -41,7 +53,15 @@ class LayerMap:
             "centroids": None if self.centroids is None else self.centroids.detach().cpu().float(),
             "best_k": self.best_k,
             "best_score": self.best_score,
-            "unit_rate": None if self.unit_rate is None else self.unit_rate.detach().cpu().float(),
+            "unit_rate": t(self.unit_rate),
+            "unit_mean": t(self.unit_mean),
+            "unit_std": t(self.unit_std),
+            "unit_rank_dist": t(self.unit_rank_dist),
+            "cluster_ids": None if self.cluster_ids is None else self.cluster_ids.detach().cpu().long(),
+            "cluster_rate": t(self.cluster_rate),
+            "cluster_unit_rate": t(self.cluster_unit_rate),
+            "cluster_mean": t(self.cluster_mean),
+            "cluster_rank_dist": t(self.cluster_rank_dist),
         }
 
     @classmethod
@@ -54,6 +74,14 @@ class LayerMap:
             best_k=d.get("best_k"),
             best_score=d.get("best_score"),
             unit_rate=d.get("unit_rate"),
+            unit_mean=d.get("unit_mean"),
+            unit_std=d.get("unit_std"),
+            unit_rank_dist=d.get("unit_rank_dist"),
+            cluster_ids=d.get("cluster_ids"),
+            cluster_rate=d.get("cluster_rate"),
+            cluster_unit_rate=d.get("cluster_unit_rate"),
+            cluster_mean=d.get("cluster_mean"),
+            cluster_rank_dist=d.get("cluster_rank_dist"),
         )
 
 
@@ -62,7 +90,7 @@ class AtlasMap:
     """The trained Atlas of one model (see module docstring)."""
 
     layers: dict[str, LayerMap]
-    label_names: list[str] = field(default_factory=list)  # columns of ``unit_rate``
+    label_names: list[str] = field(default_factory=list)  # columns of the (., L) unit / cluster tables
     config: dict[str, Any] = field(default_factory=dict)  # Atlas configuration that produced it
     metadata: dict[str, Any] = field(default_factory=dict)  # e.g. model path, seed, cluster method
 

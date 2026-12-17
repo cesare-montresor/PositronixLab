@@ -145,3 +145,58 @@ def test_count_pass_on_tiny_model():
     assert out.patterns["a"][layer].shape == (16, 3)
     assert out.unit_counts[layer].tolist() == [[16, 5]] * 6
     assert out.unit_rate(layer).tolist() == [[1.0, 1.0]] * 6
+
+
+def test_within_sample_rank_top_is_zero_and_ties_share():
+    from positronixlab.tasks.cluster_readout import within_sample_rank
+
+    r = within_sample_rank(torch.tensor([[3.0, 1.0, 2.0, 2.0]]))
+    assert r.tolist() == [[0.0, 0.75, 0.25, 0.25]]
+
+
+def test_count_pass_records_magnitudes_and_ranks_per_label():
+    from positronixlab.tasks.cluster_readout import RANK_BINS
+
+    model = nn.Sequential(nn.Identity())
+    layer = "0"
+    clusters = {layer: torch.tensor([0, 0, 1, -1])}
+    # label a: unit 0 always the largest; label b: unit 3 the largest, unit 0 the smallest
+    a = torch.tensor([[4.0, 3.0, 2.0, 1.0], [8.0, 3.0, 2.0, 1.0]])
+    b = torch.tensor([[0.0, 1.0, 2.0, 3.0]])
+    out = count_cluster_activity(
+        model, clusters, {"a": [a], "b": [b]},
+        active_fn=lambda x: torch.ones_like(x, dtype=torch.bool),
+        activation_types={layer: None},
+    )
+    assert torch.allclose(out.unit_mean(layer)[:, 0], torch.tensor([6.0, 3.0, 2.0, 1.0], dtype=torch.float64))
+    assert torch.allclose(out.unit_std(layer)[0], torch.tensor([2.0, 0.0], dtype=torch.float64))
+    dist = out.unit_rank_dist(layer)
+    assert dist.shape == (4, 2, RANK_BINS)
+    assert dist[0, 0, 0] == 1.0 and dist[0, 1, -RANK_BINS // 4] == 1.0  # top on a, bottom quarter on b
+    assert out.unit_top_rate(layer, 0.25)[:, 0].tolist() == [1.0, 0.0, 0.0, 0.0]
+    assert out.cluster_mean(layer)[:, 0].tolist() == [4.5, 2.0]  # members only, noise left out
+    assert torch.allclose(out.cluster_rank_dist(layer).sum(-1), torch.ones(2, 2, dtype=torch.float64))
+
+
+def test_magnitude_readouts_pick_the_label_driven_cluster():
+    model = nn.Sequential(nn.Identity())
+    layer = "0"
+    clusters = {layer: torch.tensor([0, 0, 1, 1, 2, 2, 3, 3, 4, 4])}
+    torch.manual_seed(0)
+    base = torch.rand(64, 10) + 1.0  # every unit "on" for every label: on/off cannot tell them apart
+    a, b = base[:32].clone(), base[32:].clone()
+    a[:, 0:2] += 3.0  # label a drives cluster 0
+    b[:, 2:4] += 3.0  # label b drives cluster 1
+    out = count_cluster_activity(
+        model, clusters, {"a": [a], "b": [b]},
+        active_fn=lambda x: torch.ones_like(x, dtype=torch.bool),
+        activation_types={layer: None},
+    )
+    assert torch.allclose(out.lift(layer), torch.ones(5, 2, dtype=torch.float64))
+    top = out.readout("top_rate", 0.5)
+    assert top["a"].masks[layer].nonzero().flatten().tolist() == [0, 1]
+    assert top["b"].masks[layer].nonzero().flatten().tolist() == [2, 3]
+    ml = out.mean_lift(layer)
+    assert ml[0, 0] > 1.5 and ml[0, 1] < 1.0 and ml[1, 1] > 1.5
+    sel = out.readout("mean_lift", 1.5)
+    assert sel["a"].masks[layer].nonzero().flatten().tolist() == [0, 1]

@@ -27,6 +27,7 @@ from positronixlab.baselines.csordas.datasets import (
 )
 from positronixlab.baselines.csordas.discoverer import CsordasGumbelDiscoverer
 from positronixlab.baselines.csordas.models import (
+    CsordasBlockFeedforwardModel,
     CsordasConvModel,
     CsordasFeedforwardModel,
     CsordasLSTMModel,
@@ -42,6 +43,7 @@ __all__ = [
     "CSORDAS_DM_MATH_PAPER_TASKS",
     "ClassRemovalDataProvider",
     "CsordasConvModel",
+    "CsordasBlockFeedforwardModel",
     "CsordasFeedforwardModel",
     "CsordasGumbelDiscoverer",
     "CsordasLSTMModel",

@@ -108,6 +108,65 @@ class CsordasFeedforwardModel(SOTAModel):
         return out
 
 
+def block_diagonal_mask(n_out: int, n_in: int, n_blocks: int) -> torch.Tensor:
+    """(n_out, n_in) 0/1 mask joining the b-th contiguous chunk of the inputs only to the b-th
+    chunk of the outputs (chunks as equal as ``torch.arange(n) * n_blocks // n`` makes them)."""
+    out_block = torch.arange(n_out) * n_blocks // n_out
+    in_block = torch.arange(n_in) * n_blocks // n_in
+    return (out_block.unsqueeze(1) == in_block.unsqueeze(0)).float()
+
+
+class CsordasBlockFeedforwardModel(CsordasFeedforwardModel):
+    """Positive control: the Csordás MLP split into ``n_blocks`` independent sub-networks.
+
+    Every ``nn.Linear`` keeps its full shape and name (``layers.<i>``), but the weights joining
+    different blocks are zero and stay zero in training (their gradients are masked), so input
+    chunk b, hidden chunk b of every layer and output chunk b form a network of their own. On a
+    task whose inputs and outputs are laid out block-major (TupleArithmetic: tuple t =
+    inputs ``[t * 2 * d * 10, (t + 1) * 2 * d * 10)`` and logits ``[t * d * 10, (t + 1) * d * 10)``)
+    each atom then uses only its block's units: a unit-level module structure known by
+    construction, which a modularity discoverer should recover (``block_of_units``).
+    """
+
+    arch = "csordas:block_mlp"
+
+    def __init__(
+        self,
+        n_inputs: int,
+        n_outputs: int,
+        layer_sizes: list[int] | None = None,
+        n_blocks: int = 2,
+        name: str | None = None,
+        device: torch.device | str | None = None,
+    ) -> None:
+        if n_blocks < 1:
+            raise ValueError(f"n_blocks must be >= 1, got {n_blocks}")
+        self.n_blocks = int(n_blocks)
+        super().__init__(n_inputs, n_outputs, layer_sizes, name=name or "CsordasBlockFeedforwardModel")
+        for i, layer in enumerate(self.layers):
+            mask = block_diagonal_mask(layer.out_features, layer.in_features, self.n_blocks)
+            self.register_buffer(f"block_mask_{i}", mask, persistent=False)
+            layer.weight.register_hook(lambda g, m=mask: g * m.to(g.device, g.dtype))
+        self._apply_block_masks()
+        if device is not None:
+            self.to(device)
+
+    def _apply_block_masks(self) -> None:
+        with torch.no_grad():
+            for i, layer in enumerate(self.layers):
+                layer.weight.mul_(getattr(self, f"block_mask_{i}"))
+
+    def reset_parameters(self) -> None:
+        super().reset_parameters()
+        if hasattr(self, "block_mask_0"):
+            self._apply_block_masks()
+
+    def block_of_units(self, layer: str) -> torch.Tensor:
+        """(U,) block index of each output unit of ``layers.<i>`` (the ground-truth modules)."""
+        n = self.layers[int(layer.rsplit(".", 1)[-1])].out_features
+        return torch.arange(n) * self.n_blocks // n
+
+
 class CsordasConvModel(SOTAModel):
     """4-layer CNN matching ``are_neural_nets_modular/models/conv.py:ConvModel``."""
 

@@ -15,7 +15,12 @@ Readouts turn these into one unit mask per label:
 - ``rate``:  clusters with r_k(c) >= threshold (the clusters label c uses);
 - ``share``: clusters with p_k(c) >= threshold (the clusters whose activity is mostly label c);
 - ``lift``:  clusters with l_k(c) >= threshold (chance-corrected rate: a cluster that fires on
-  every sample has lift 1 for every label, so it no longer enters every mask; threshold >= 1).
+  every sample has lift 1 for every label, so it no longer enters every mask; threshold >= 1);
+- ``top_rate``: clusters whose units rank among the top ``top_fraction`` of the layer's units
+  on at least a threshold share of label-c samples (magnitude, scale-free: dense layers where
+  every cluster is "on" still differ in which units are the largest);
+- ``mean_lift``: clusters whose units' label-c mean is above their all-sample mean by at least
+  ``threshold - 1`` all-sample standard deviations (magnitude, chance-corrected like ``lift``).
 
 How a mask is used in the retention and selectivity tests (whole mask, or only the part no
 other label uses) is decided by the benchmark's ``mask_policy``, identically for every method.
@@ -42,8 +47,10 @@ from positronixlab.spacemath.types import ActivationType
 from positronixlab.tasks.discoverer import unpack_batch
 from positronixlab.tasks.masks import MaskApplier, SubnetworkMask
 
-ReadoutMode = Literal["rate", "share", "lift"]
-READOUT_MODES: tuple[ReadoutMode, ...] = ("rate", "share", "lift")
+ReadoutMode = Literal["rate", "share", "lift", "top_rate", "mean_lift"]
+READOUT_MODES: tuple[ReadoutMode, ...] = ("rate", "share", "lift", "top_rate", "mean_lift")
+"""``rate`` / ``share`` / ``lift`` read the on/off counts; ``top_rate`` / ``mean_lift`` the
+magnitudes (``ClusterActivationCounts.cluster_top_rate`` / ``mean_lift``)."""
 
 ActiveFn = Callable[[torch.Tensor], torch.Tensor]
 
@@ -127,6 +134,16 @@ class ClusterActivationCounts:
     coherence_sum: dict[str, torch.Tensor] = field(
         default_factory=dict
     )  # layer -> (K,) sum over samples of 4 (a_k(x) - 1/2)^2, a_k = fraction of k's units on
+    unit_sum: dict[str, torch.Tensor] = field(
+        default_factory=dict
+    )  # layer -> (U, L) sum over label-c samples of the unit's value (what ``active_fn`` saw)
+    unit_sumsq: dict[str, torch.Tensor] = field(
+        default_factory=dict
+    )  # layer -> (U, L) sum of squares of the same values
+    unit_rank_hist: dict[str, torch.Tensor] = field(
+        default_factory=dict
+    )  # layer -> (U, L, RANK_BINS) label-c samples per within-sample rank bin (see ``within_sample_rank``)
+    top_fraction: float = 0.2  # the top share of a layer's units ``top_rate`` reads
 
     def share(self, layer: str, eps: float = 1e-12) -> torch.Tensor:
         """p_k(c): share of cluster k's activity coming from label c. (K, L)"""
@@ -151,11 +168,85 @@ class ClusterActivationCounts:
             return self.share(layer)
         if mode == "lift":
             return self.lift(layer)
+        if mode == "top_rate":
+            return self.cluster_top_rate(layer)
+        if mode == "mean_lift":
+            return self.mean_lift(layer)
         return self.rate(layer)
 
     def unit_rate(self, layer: str) -> torch.Tensor:
         """Fraction of label-c samples on which each unit is active. (U, L)"""
         return self.unit_counts[layer].double() / self.n_samples.double().clamp_min(1.0).unsqueeze(0)
+
+    def unit_mean(self, layer: str) -> torch.Tensor:
+        """Mean value of each unit on label-c samples (the magnitude behind ``unit_rate``). (U, L)"""
+        return self.unit_sum[layer] / self.n_samples.double().clamp_min(1.0).unsqueeze(0)
+
+    def unit_std(self, layer: str) -> torch.Tensor:
+        """Standard deviation of each unit's value on label-c samples. (U, L)"""
+        mean = self.unit_mean(layer)
+        sq = self.unit_sumsq[layer] / self.n_samples.double().clamp_min(1.0).unsqueeze(0)
+        return (sq - mean**2).clamp_min(0.0).sqrt()
+
+    def unit_rank_dist(self, layer: str) -> torch.Tensor:
+        """Distribution of each unit's within-sample rank on label-c samples, bin b = the share
+        of the layer's units above it in [b / B, (b + 1) / B) (0 = the top unit). (U, L, B)"""
+        h = self.unit_rank_hist[layer].double()
+        return h / h.sum(dim=2, keepdim=True).clamp_min(1.0)
+
+    def unit_top_rate(self, layer: str, fraction: float) -> torch.Tensor:
+        """Share of label-c samples with the unit among the top ``fraction`` of the layer's units
+        (to the bin edge below ``fraction``). (U, L)"""
+        b = max(1, int(round(float(fraction) * self.unit_rank_hist[layer].shape[2])))
+        return self.unit_rank_dist(layer)[:, :, :b].sum(dim=2)
+
+    def cluster_rank_dist(self, layer: str) -> torch.Tensor:
+        """Mean over a cluster's units of ``unit_rank_dist``. (K, L, B)"""
+        member = self._member(layer)
+        d = torch.einsum("uk,ulb->klb", member, self.unit_rank_dist(layer))
+        return d / member.sum(dim=0).clamp_min(1.0).view(-1, 1, 1)
+
+    def _member(self, layer: str) -> torch.Tensor:
+        """(U, K) membership of each unit in each real cluster (rows of ``counts``)."""
+        return (self.unit_labels[layer].unsqueeze(1) == self.cluster_ids[layer].unsqueeze(0)).double()
+
+    def cluster_mean(self, layer: str) -> torch.Tensor:
+        """Mean value of a cluster's units on label-c samples (mean over its units of
+        ``unit_mean``). (K, L)"""
+        member = self._member(layer)
+        return (member.T @ self.unit_mean(layer)) / member.sum(dim=0).clamp_min(1.0).unsqueeze(1)
+
+    def cluster_top_rate(self, layer: str, fraction: float | None = None) -> torch.Tensor:
+        """Mean over a cluster's units of ``unit_top_rate`` (default ``top_fraction``): how often,
+        on label-c samples, its units rank among the top units of the layer. Scale-free. (K, L)"""
+        f = self.top_fraction if fraction is None else fraction
+        member = self._member(layer)
+        top = self.unit_top_rate(layer, f)
+        return (member.T @ top) / member.sum(dim=0).clamp_min(1.0).unsqueeze(1)
+
+    def mean_lift(self, layer: str) -> torch.Tensor:
+        """1 + mean over a cluster's units of (m_u(c) - m_u) / s_u, with m_u(c) the unit's mean on
+        label-c samples and m_u, s_u its mean and std over all samples (0 for a constant unit):
+        1 = the label drives the cluster as much as the average sample, above 1 = more. Unlike a
+        ratio of means it stays defined for signed (pre-activation) values. (K, L)"""
+        n = self.n_samples.double()
+        total = n.sum().clamp_min(1.0)
+        m = self.unit_sum[layer].sum(dim=1) / total
+        var = (self.unit_sumsq[layer].sum(dim=1) / total - m**2).clamp_min(0.0)
+        s = var.sqrt()
+        d = torch.where(
+            s.unsqueeze(1) > 1e-12,
+            (self.unit_mean(layer) - m.unsqueeze(1)) / s.clamp_min(1e-12).unsqueeze(1),
+            torch.zeros_like(self.unit_sum[layer]),
+        )
+        member = self._member(layer)
+        return 1.0 + (member.T @ d) / member.sum(dim=0).clamp_min(1.0).unsqueeze(1)
+
+    def cluster_unit_rate(self, layer: str) -> torch.Tensor:
+        """Mean firing rate of a cluster's units on label-c samples (``rate`` is the share of
+        samples on which the cluster counts as active). (K, L)"""
+        member = self._member(layer)
+        return (member.T @ self.unit_rate(layer)) / member.sum(dim=0).clamp_min(1.0).unsqueeze(1)
 
     def specialization(self, layer: str) -> torch.Tensor:
         """s_k = 1 - exp(-KL(p_k || uniform)) per cluster; 0 for clusters that never fire. (K,)"""
@@ -268,6 +359,19 @@ def _forward(model: nn.Module, batch: Any, device: torch.device) -> Any:
     return model(x.to(device))
 
 
+RANK_BINS = 20
+"""Bins of the within-sample rank histograms (``ClusterActivationCounts.unit_rank_hist``)."""
+
+
+def within_sample_rank(act2d: torch.Tensor) -> torch.Tensor:
+    """Per sample, the share of units whose value is strictly above each unit's, in [0, 1)
+    (0 = the top unit; tied units, e.g. silent ReLU units, share one rank). (B, U)"""
+    x = act2d.float()
+    srt = x.sort(dim=1).values.contiguous()
+    above = x.shape[1] - torch.searchsorted(srt, x.contiguous(), right=True)
+    return above.float() / float(x.shape[1])
+
+
 def count_cluster_activity(
     model: nn.Module,
     clusters_by_layer: Mapping[str, torch.Tensor],
@@ -318,6 +422,10 @@ def count_cluster_activity(
         lid: torch.zeros(unit_labels[lid].numel(), len(label_names), dtype=torch.long)
         for lid in layers
     }
+    unit_sum = {lid: torch.zeros(unit_labels[lid].numel(), len(label_names), dtype=torch.float64) for lid in layers}
+    unit_sumsq = {lid: torch.zeros_like(unit_sum[lid]) for lid in layers}
+    rank_hist = {lid: torch.zeros(unit_labels[lid].numel(), len(label_names), RANK_BINS, dtype=torch.long)
+                 for lid in layers}
     n_samples = torch.zeros(len(label_names), dtype=torch.long)
     coact: dict[str, torch.Tensor] = {}
     coh_sum = {lid: torch.zeros(cluster_ids[lid].numel(), dtype=torch.float64) for lid in layers}
@@ -344,6 +452,14 @@ def count_cluster_activity(
             pair = (a.T @ a).round().long().cpu()
             coact[name] = pair if name not in coact else coact[name] + pair
         unit_counts[name][:, current["j"]] += active_units.sum(dim=0).cpu().long()
+        x = act2d.detach().double()
+        unit_sum[name][:, current["j"]] += x.sum(dim=0).cpu()
+        unit_sumsq[name][:, current["j"]] += (x * x).sum(dim=0).cpu()
+        n_units = act2d.shape[1]
+        bins = (within_sample_rank(act2d) * RANK_BINS).long().clamp_(0, RANK_BINS - 1)
+        flat = (torch.arange(n_units, device=bins.device).unsqueeze(0) * RANK_BINS + bins).reshape(-1)
+        rank_hist[name][:, current["j"]] += torch.bincount(flat, minlength=n_units * RANK_BINS).view(
+            n_units, RANK_BINS).cpu()
         if sizes[name].numel():
             member = (unit_labels[name].to(active_units.device).unsqueeze(1)
                       == cluster_ids[name].to(active_units.device).unsqueeze(0)).float()
@@ -398,6 +514,9 @@ def count_cluster_activity(
         unit_counts=unit_counts,
         coactivation=coact,
         coherence_sum=coh_sum,
+        unit_sum=unit_sum,
+        unit_sumsq=unit_sumsq,
+        unit_rank_hist=rank_hist,
         patterns=(
             {
                 s: {
@@ -427,7 +546,7 @@ DEFAULT_LIFT_CALIBRATION_THRESHOLDS: tuple[float, ...] = (
 
 def calibration_thresholds(mode: ReadoutMode) -> tuple[float, ...]:
     """Default threshold grid for ``calibrate_readout_for_retention`` in a readout mode."""
-    return DEFAULT_LIFT_CALIBRATION_THRESHOLDS if mode == "lift" else DEFAULT_CALIBRATION_THRESHOLDS
+    return DEFAULT_LIFT_CALIBRATION_THRESHOLDS if mode in ("lift", "mean_lift") else DEFAULT_CALIBRATION_THRESHOLDS
 
 
 def readout_candidates(counts: ClusterActivationCounts, mode: ReadoutMode, label: str) -> list[float]:

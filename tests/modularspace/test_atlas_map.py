@@ -30,3 +30,26 @@ def test_atlas_map_roundtrip(tmp_path: Path):
     assert torch.equal(got.labels, lm.labels) and torch.allclose(got.positions, lm.positions)
     assert got.metric == "cosine" and got.best_k == 2
     assert back.unit_activity("1").shape == (6,)
+
+
+def test_atlas_map_keeps_per_label_distributions(tmp_path: Path):
+    lm = LayerMap(
+        positions=torch.randn(6, 3),
+        labels=torch.tensor([0, 0, 1, 1, -1, -1]),
+        metric="cosine",
+        unit_mean=torch.randn(6, 2),
+        unit_std=torch.rand(6, 2),
+        unit_rank_dist=torch.rand(6, 2, 20),
+        cluster_ids=torch.tensor([0, 1]),
+        cluster_rate=torch.rand(2, 2),
+        cluster_unit_rate=torch.rand(2, 2),
+        cluster_mean=torch.randn(2, 2),
+        cluster_rank_dist=torch.rand(2, 2, 20),
+    )
+    back = AtlasMap.load(AtlasMap(layers={"1": lm}, label_names=["a", "b"]).save(tmp_path / "m.pt"))
+    got = back.layers["1"]
+    for name in ("unit_mean", "unit_std", "unit_rank_dist", "cluster_rate", "cluster_unit_rate",
+                 "cluster_mean", "cluster_rank_dist"):
+        assert torch.allclose(getattr(got, name), getattr(lm, name)), name
+    assert got.cluster_ids is not None and got.cluster_ids.tolist() == [0, 1]
+    assert got.unit_rate is None

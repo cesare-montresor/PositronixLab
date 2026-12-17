@@ -9,6 +9,7 @@ Ax HPO.
 from __future__ import annotations
 
 import csv
+import itertools
 import json
 import math
 import statistics
@@ -299,7 +300,8 @@ class BenchmarkReport:
     results: list[SubnetworkEvalResult] = field(default_factory=list)
     alignments: list[dict[str, Any]] = field(default_factory=list)
     metadata: dict[str, Any] = field(default_factory=dict)
-    chance: dict[str, float] = field(default_factory=dict)  # majority-class rate per split
+    # majority-class rate per split; class_removal atoms: of the pooled atoms (atom_chance)
+    chance: dict[str, float] = field(default_factory=dict)
     protocol: dict[str, Any] = field(default_factory=dict)  # kind, atoms, composites, removed
     mask_overlaps: list[dict[str, Any]] = field(default_factory=list)
     primary_policy: str | None = None
@@ -429,6 +431,21 @@ def majority_rate(loader: Iterable[Any]) -> float:
     y_all = torch.cat(ys)
     _, counts = torch.unique(y_all, dim=0, return_counts=True)
     return float(counts.max()) / float(y_all.shape[0])
+
+
+def atom_chance(atom_loaders: Mapping[str, Iterable[Any]], kind: str | None) -> dict[str, float]:
+    """Chance level of each atom split where the split alone would give the wrong one.
+
+    ``class_removal`` atoms are the classes of one classification task: the split of class c
+    holds only class c, so its own majority rate is 1.0, and clamping accuracies to
+    [chance, 1] would make every Lepori score 0. Their chance is the majority rate of the
+    whole task (the atoms pooled), e.g. ~0.11 on MNIST. Other kinds (``pair``: each atom is
+    its own task) keep the split's own rate: returns {}.
+    """
+    if kind != "class_removal" or not atom_loaders:
+        return {}
+    pooled = majority_rate(itertools.chain.from_iterable(atom_loaders.values()))
+    return dict.fromkeys(atom_loaders, pooled)
 
 
 def _mean(vals: Iterable[float]) -> float | None:
@@ -718,6 +735,7 @@ class ModularityBenchmark:
             for subtask, loader in loaders.items()
         }
         chance = {name: majority_rate(loader) for name, loader in loaders.items()}
+        chance.update(atom_chance(atom_loaders, (protocol or {}).get("kind")))
         eval_models = dict(eval_models or {})
 
         results: list[SubnetworkEvalResult] = []
