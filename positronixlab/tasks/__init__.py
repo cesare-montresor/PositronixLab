@@ -33,6 +33,13 @@ if TYPE_CHECKING:
         SubnetworkDiscoverer,
         UntrainedModelBaseline,
     )
+    from positronixlab.tasks.edge_masks import (
+        EdgeActivity,
+        collect_edge_activity,
+        edge_readout,
+        prune_mask_to_retention,
+        removal_report,
+    )
     from positronixlab.tasks.masks import (
         AblationMode,
         Granularity,
@@ -87,6 +94,10 @@ _LAZY_EXPORTS: dict[str, str] = {
         ),
         "positronixlab.tasks.masks",
     ),
+    **dict.fromkeys(
+        ("EdgeActivity", "collect_edge_activity", "edge_readout", "prune_mask_to_retention", "removal_report"),
+        "positronixlab.tasks.edge_masks",
+    ),
     "unpack_batch": "positronixlab.utils.layers",
 }
 
@@ -109,6 +120,7 @@ __all__ = [
     "AtlasDiscoverer",
     "BenchmarkReport",
     "CompositionalAblationBenchmark",
+    "EdgeActivity",
     "Granularity",
     "MaskApplier",
     "MaskPolicy",
@@ -119,10 +131,12 @@ __all__ = [
     "SubnetworkMask",
     "UntrainedModelBaseline",
     "atom_mask_overlaps",
+    "collect_edge_activity",
     "compose_masks",
     "compute_confusion_delta",
     "compute_mask_sharing",
     "default_eval_accuracy",
+    "edge_readout",
     "evaluate_half_mask_control",
     "evaluate_stability",
     "exclusive_masks",
@@ -130,6 +144,8 @@ __all__ = [
     "make_accuracy_fn",
     "pairwise_mask_stability_iou",
     "protocol_metrics",
+    "prune_mask_to_retention",
+    "removal_report",
     "removed_atom_masks",
     "resolve_subtask_criterion",
     "union_masks",
