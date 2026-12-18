@@ -246,6 +246,7 @@ def calibrate_edge_mask(
     candidates: Mapping[str, torch.Tensor] | None = None,
     passes: int = 2,
     fractions: Sequence[float] = FRACTIONS,
+    start: Mapping[str, float] | None = None,
 ) -> tuple[SubnetworkMask, dict[str, float], bool]:
     """Sparsest per-layer top fractions of ``rank`` (among ``candidates``) whose retained
     accuracy on ``loader`` stays >= ``target`` (absolute accuracy).
@@ -253,7 +254,12 @@ def calibrate_edge_mask(
     One shared fraction first (binary search, retention taken as monotone), then ``passes``
     rounds lowering each layer's fraction alone, largest layer first. If even every candidate
     misses the target, returns every edge with ``reached`` False.
-    Returns ``(mask, fraction per layer, reached)``.
+
+    ``start`` (warm start, e.g. the fractions found for a similar target): every layer's grid
+    index is shifted by one shared offset, found by galloping from 0 then bisection, then each
+    layer steps down alone while the target holds (one pass). Fewer evaluations when the start is
+    close; the result can differ from the cold search (both are local optima of the same rule).
+    Returns ``(mask, fraction per layer, reached)``; ``calibration_evals`` in the mask metadata.
     """
     grid = sorted({float(f) for f in fractions} | {1.0})
     cand = dict(candidates) if candidates is not None else {}
@@ -273,6 +279,8 @@ def calibrate_edge_mask(
         with MaskApplier(model, build(fr), mode="retain"):
             return float(eval_fn(model, loader)) >= target
 
+    if start is not None:
+        return _calibrate_warm(rank, grid, start, passes_target, build, lambda: evals)
     if not passes_target(dict.fromkeys(rank, 1.0)):
         full = SubnetworkMask(name=name, granularity="weight",
                               masks={lid: torch.ones_like(r, dtype=torch.bool) for lid, r in rank.items()},
@@ -302,6 +310,61 @@ def calibrate_edge_mask(
     return mask, frac, True
 
 
+def _calibrate_warm(
+    rank: Mapping[str, torch.Tensor],
+    grid: Sequence[float],
+    start: Mapping[str, float],
+    ok: Callable[[Mapping[str, float]], bool],
+    build: Callable[[Mapping[str, float]], SubnetworkMask],
+    n_evals: Callable[[], int],
+) -> tuple[SubnetworkMask, dict[str, float], bool]:
+    top = len(grid) - 1
+    idx = {lid: min(range(len(grid)), key=lambda i: abs(grid[i] - float(start.get(lid, 1.0)))) for lid in rank}
+    d_min, d_max = -max(idx.values()), top - min(idx.values())
+
+    def at(d: int) -> dict[str, float]:
+        return {lid: grid[min(top, max(0, i + d))] for lid, i in idx.items()}
+
+    if ok(at(0)):  # gallop down: good = passing offset, bad = failing one
+        good, step, bad = 0, 1, None
+        while good > d_min:
+            d = max(d_min, good - step)
+            if ok(at(d)):
+                good, step = d, step * 2
+            else:
+                bad = d
+                break
+        bad = d_min - 1 if bad is None else bad
+    else:  # gallop up
+        bad, step, good = 0, 1, None
+        while bad < d_max:
+            d = min(d_max, bad + step)
+            if ok(at(d)):
+                good = d
+                break
+            bad, step = d, step * 2
+        if good is None:
+            full = SubnetworkMask(name=build(at(0)).name, granularity="weight",
+                                  masks={lid: torch.ones_like(r, dtype=torch.bool) for lid, r in rank.items()},
+                                  metadata={"calibration_evals": n_evals(), "warm_start": True})
+            return full, dict.fromkeys(rank, 1.0), False
+    while good - bad > 1:
+        mid = (good + bad) // 2
+        if ok(at(mid)):
+            good = mid
+        else:
+            bad = mid
+    frac = at(good)
+    for lid in sorted(rank, key=lambda k: -rank[k].numel()):
+        i = grid.index(frac[lid])
+        while i > 0 and ok({**frac, lid: grid[i - 1]}):
+            i -= 1
+        frac[lid] = grid[i]
+    mask = build(frac)
+    mask.metadata.update({"calibration_evals": n_evals(), "warm_start": True})
+    return mask, frac, True
+
+
 def edge_readout(
     model: nn.Module,
     loaders_by_label: Mapping[str, Iterable[Any]],
@@ -317,6 +380,7 @@ def edge_readout(
     passes: int = 2,
     activity: EdgeActivity | None = None,
     name: str = "edge",
+    warm_start: bool = False,
 ) -> dict[str, SubnetworkMask]:
     """One weight mask per label, calibrated on the label's own loader to
     ``target_retention_ratio`` x the model's accuracy there.
@@ -331,6 +395,7 @@ def edge_readout(
     # activity of every Linear: a hidden layer's output gate is read at the next layer's input
     act = activity or collect_edge_activity(model, loaders_by_label, layers=linear_layers(model))
     masks: dict[str, SubnetworkMask] = {}
+    prev: dict[str, float] | None = None  # warm_start: the last label's fractions
     for label in act.labels:
         loader = loaders_by_label[label]
         target = float(target_retention_ratio) * float(eval_fn(model, loader))
@@ -341,7 +406,8 @@ def edge_readout(
             sub = subnet_candidates(act, label, clusters_by_layer, tau=tau)
             cand = {lid: sub[lid].to(rank[lid].device) for lid in layers}
         mask, frac, reached = calibrate_edge_mask(
-            model, rank, loader, eval_fn, target, name=f"{name}:{label}", candidates=cand, passes=passes
+            model, rank, loader, eval_fn, target, name=f"{name}:{label}", candidates=cand, passes=passes,
+            start=prev if warm_start else None,
         )
         fallback = False
         if cand is not None and not reached:
@@ -360,6 +426,8 @@ def edge_readout(
             "calibration_reached": bool(reached),
             "calibrated_target_retention_ratio": float(target_retention_ratio),
         })
+        if reached:
+            prev = dict(frac)
         if candidates == "subnet":
             mask.metadata["subnet_tau"] = float(tau)
             mask.metadata["subnet_fallback"] = fallback

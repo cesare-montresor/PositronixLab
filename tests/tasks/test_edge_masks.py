@@ -81,3 +81,33 @@ def test_prune_mask_to_retention_stays_inside_the_mask():
     assert pruned.metadata["retention_pruned"]
     kept = pruned.masks["0"]
     assert 0 < int(kept.sum()) < 16 and not kept[2:].any() and not kept[:, 2:].any()  # inside a's top-scored path
+
+
+def test_calibrate_warm_start_matches_cold_with_fewer_evals():
+    from positronixlab.tasks.edge_masks import calibrate_edge_mask
+
+    torch.manual_seed(0)
+    model = nn.Sequential(nn.Linear(32, 64), nn.ReLU(), nn.Linear(64, 8))
+    with torch.no_grad():
+        for m in model:
+            if isinstance(m, nn.Linear):
+                m.weight.copy_(torch.rand_like(m.weight) + 0.1)
+    rank = {"0": model[0].weight.detach().clone(), "2": model[2].weight.detach().clone()}
+    total = {k: float(r.sum()) for k, r in rank.items()}
+
+    def eval_fn(mdl: nn.Module, _loader: object) -> float:  # "accuracy" = weight mass kept, worst layer
+        return min(float(mdl[0].weight.sum()) / total["0"], float(mdl[2].weight.sum()) / total["2"])
+
+    cold, frac, ok = calibrate_edge_mask(model, rank, [None], eval_fn, 0.6, name="cold")
+    warm, wfrac, wok = calibrate_edge_mask(model, rank, [None], eval_fn, 0.6, name="warm", start=frac)
+    assert ok and wok and wfrac == frac
+    assert warm.metadata["calibration_evals"] < cold.metadata["calibration_evals"]
+    far, ffrac, fok = calibrate_edge_mask(model, rank, [None], eval_fn, 0.6, name="far", start={"0": 0.01, "2": 1.0})
+    assert fok
+    with torch.no_grad():
+        from positronixlab.tasks.masks import MaskApplier
+
+        with MaskApplier(model, far, mode="retain"):
+            assert eval_fn(model, None) >= 0.6
+    _, _, bad = calibrate_edge_mask(model, rank, [None], eval_fn, 1.01, name="never", start=frac)
+    assert not bad
