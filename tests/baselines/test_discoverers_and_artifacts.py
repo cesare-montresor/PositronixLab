@@ -1,4 +1,4 @@
-"""Unit tests for native discoverers, loader helpers, and portable baseline artifacts."""
+"""Unit tests for discoverers, loader helpers, and portable baseline artifacts."""
 
 from __future__ import annotations
 
@@ -13,17 +13,17 @@ import torch.nn as nn
 from positronixlab.baselines import (
     BaselineArtifactLoader,
     CheckpointStore,
-    ContinuousSparsificationDiscoverer,
     CsordasGumbelDiscoverer,
     DataProviderLoader,
     ModelLoader,
     NeuroSurgeonDiscoverer,
+    is_neurosurgeon_available,
 )
 from positronixlab.dataprovider import AddMulDataProvider, make_fast_loader
 from positronixlab.tasks import SubnetworkMask, resolve_subtask_criterion
 
 
-def test_csordas_and_native_continuous_sparsification_discoverers() -> None:
+def test_csordas_discoverer() -> None:
     dp = AddMulDataProvider(n_digits=1, n_train=64, n_val=32, n_test=32, batch_size=16, seed=1)
     kwargs = ModelLoader.infer_kwargs("csordas:mlp", dp, {"layer_sizes": [32, 16]})
     model = ModelLoader.create("csordas:mlp", device="cpu", **kwargs)
@@ -43,35 +43,32 @@ def test_csordas_and_native_continuous_sparsification_discoverers() -> None:
     assert csordas.last_stats["backend"] == "native_fast"
     assert 1 <= csordas.last_stats["epochs_run"] <= 3
 
-    lepori_w = ContinuousSparsificationDiscoverer(
-        mask_unit="weight",
-        epochs=2,
-        lr=5e-2,
-        l0_lambda=1e-4,
-        max_temp=20.0,
-        loss_fn=loss_fn,
-    )
-    m_lw = lepori_w.discover(model, fast_loader, mask_name="lepori:w")
-    assert m_lw.granularity == "weight"
-    assert lepori_w.last_stats["backend"] == "native_fast"
 
-    lepori_n = NeuroSurgeonDiscoverer(
+@pytest.mark.skipif(not is_neurosurgeon_available(), reason="NeuroSurgeon not installed")
+@pytest.mark.parametrize("mask_unit", ["weight", "neuron"])
+def test_neurosurgeon_continuous_sparsification_discoverer(mask_unit: str) -> None:
+    dp = AddMulDataProvider(n_digits=1, n_train=64, n_val=32, n_test=32, batch_size=16, seed=1)
+    kwargs = ModelLoader.infer_kwargs("csordas:mlp", dp, {"layer_sizes": [32, 16]})
+    model = ModelLoader.create("csordas:mlp", device="cpu", **kwargs)
+    loader = make_fast_loader(dp.train_loader(), device="cpu", batch_size=16, shuffle=True)
+    lepori = NeuroSurgeonDiscoverer(
         mask_method="continuous_sparsification",
-        mask_unit="neuron",
+        mask_unit=mask_unit,
         epochs=2,
         lr=5e-2,
         l0_lambda=1e-4,
         max_temp=20.0,
-        loss_fn=loss_fn,
-        backend="native",
+        init_value=0.5,
+        loss_fn=resolve_subtask_criterion(dp),
     )
-    m_ln = lepori_n.discover(model, fast_loader, mask_name="lepori:n")
-    assert m_ln.granularity == "weight"  # neuron masks gate weight rows
-    assert "native_mask_shapes" in m_ln.metadata
-    assert lepori_n.last_stats["backend"] == "native_fast"
+    mask = lepori.discover(model, loader, mask_name=f"lepori:{mask_unit}")
+    assert mask.granularity == "weight"
+    assert lepori.last_stats["backend"] == "neurosurgeon"
+    assert lepori.last_stats["epochs_run"] == 2
+    assert lepori.last_stats["final_task_loss"] > 0.0
 
 
-def test_discoverers_zero_epochs_and_invalid_backend() -> None:
+def test_discoverers_zero_epochs() -> None:
     dp = AddMulDataProvider(n_digits=1, n_train=32, n_val=16, n_test=16, batch_size=16, seed=0)
     kwargs = ModelLoader.infer_kwargs("csordas:mlp", dp, {"layer_sizes": [16]})
     model = ModelLoader.create("csordas:mlp", device="cpu", **kwargs)
@@ -80,16 +77,6 @@ def test_discoverers_zero_epochs_and_invalid_backend() -> None:
     cs0 = CsordasGumbelDiscoverer(epochs=0, loss_fn=resolve_subtask_criterion(dp))
     cs0.discover(model, loader)
     assert cs0.last_stats["epochs_run"] == 0
-
-    lepori0 = ContinuousSparsificationDiscoverer(epochs=0, loss_fn=resolve_subtask_criterion(dp))
-    lepori0.discover(model, loader)
-    assert lepori0.last_stats["epochs_run"] == 0
-
-    with pytest.raises(ValueError, match="backend='native' only supports"):
-        NeuroSurgeonDiscoverer(mask_method="hard_concrete", backend="native")
-
-    with pytest.raises(ValueError, match="backend must be"):
-        NeuroSurgeonDiscoverer(backend="invalid")  # type: ignore[arg-type]
 
 
 def test_checkpoint_store_and_portable_artifact_loader(tmp_path: Path) -> None:

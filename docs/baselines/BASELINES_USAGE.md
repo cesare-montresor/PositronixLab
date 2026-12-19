@@ -81,24 +81,13 @@ add_loader = dp.get_subtask("add").train_loader()
 csordas = CsordasGumbelDiscoverer(mask_loss_weight=1e-4, lr=1e-2, epochs=5)
 csordas_mask = csordas.discover(model, add_loader, target_layers=target_layers, mask_name="csordas_add")
 
-# 2. Native PyTorch 2.x Continuous Sparsification (zero NeuroSurgeon dependency)
-from positronixlab.baselines import ContinuousSparsificationDiscoverer
-lepori = ContinuousSparsificationDiscoverer(
-    mask_unit="weight",  # or "neuron"
-    l0_lambda=1e-4,
-    lr=5e-2,
-    epochs=5,
-)
-lepori_mask = lepori.discover(model, add_loader, target_layers=target_layers, mask_name="lepori_add")
-
-# 3. NeuroSurgeon wrapper (supports backend="neurosurgeon" | "native" | "auto")
+# 2. Lepori et al. with the authors' NeuroSurgeon library (pip install 'positronixlab[baselines]')
 ns = NeuroSurgeonDiscoverer(
     mask_method="continuous_sparsification",  # or "hard_concrete", "magnitude_pruning"
     mask_unit="weight",                       # or "neuron"
     l0_lambda=1e-4,
     lr=1e-2,
     epochs=5,
-    backend="auto",                           # uses native PyTorch 2.x for continuous_sparsification
 )
 ns_mask = ns.discover(model, add_loader, target_layers=target_layers, mask_name="ns_add")
 

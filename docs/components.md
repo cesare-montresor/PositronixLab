@@ -29,7 +29,7 @@ Adaptive clustering and identity tracking over CU embeddings:
 ### `tasks` & `baselines`
 Unified contract for discovering, applying, and benchmarking functional subnetworks:
 - `tasks`: `SubnetworkMask`, non-destructive `MaskApplier` (`retain`, `zero_ablate`, `random_ablate`, `randomly_sampled`, `complement_sampled`), `AtlasDiscoverer` (incl. `calibrate_masks_for_retention`, `strip_output_layer`), `RandomMaskDiscoverer`, `UntrainedModelBaseline`, `ModularityBenchmark`, `CompositionalAblationBenchmark`, `pairwise_mask_stability_iou`, and `benchmark_cli`.
-- `baselines`: SOTA adapters, models, datasets, and discoverers for **Csordás et al.** (`CsordasGumbelDiscoverer`), **Lepori et al.** (`ContinuousSparsificationDiscoverer`), and **NeuroSurgeon** (`NeuroSurgeonDiscoverer`), plus `ModelLoader`, `DataProviderLoader`, and `CheckpointStore`/`BaselineArtifactLoader`.
+- `baselines`: SOTA adapters, models, datasets, and discoverers for **Csordás et al.** (`CsordasGumbelDiscoverer`), **Lepori et al.** via the authors' **NeuroSurgeon** (`NeuroSurgeonDiscoverer`), plus `ModelLoader`, `DataProviderLoader`, and `CheckpointStore`/`BaselineArtifactLoader`.
 
 ## Models, Datasets & Training
 

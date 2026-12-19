@@ -120,13 +120,3 @@ def test_unit_mask_random_controls_silence_whole_units(mode: str) -> None:
     if mode == "complement_sampled":
         assert not bool(silent[:3].any())
     assert not bool((model.fc1(x) == 0).all(dim=0).any())  # hooks removed on exit
-
-
-def test_native_cs_conv1d_neuron_axis_and_threshold() -> None:
-    transformers = pytest.importorskip("transformers")
-    from positronixlab.baselines.lepori.discoverer import _ContSparseMaskParametrization
-
-    w = transformers.pytorch_utils.Conv1D(12, 6).weight  # (nx=6, nf=12)
-    pm = _ContSparseMaskParametrization(tuple(w.shape), "neuron", init_value=0.0, out_axis=1)
-    assert tuple(pm.scores.shape) == (1, 12)
-    assert not bool(pm.binary_mask().any())  # scores == 0 are pruned (Lepori Eq. 3: s > 0)

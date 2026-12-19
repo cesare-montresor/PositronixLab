@@ -24,10 +24,7 @@ if TYPE_CHECKING:
         SubtaskSplit,
     )
     from positronixlab.baselines.csordas import CsordasGumbelDiscoverer
-    from positronixlab.baselines.lepori import (
-        ContinuousSparsificationDiscoverer,
-        OddOneOutHead,
-    )
+    from positronixlab.baselines.lepori import OddOneOutHead
     from positronixlab.baselines.loader import DataProviderLoader, ModelLoader
     from positronixlab.baselines.neurosurgeon import (
         NeuroSurgeonDiscoverer,
@@ -51,7 +48,6 @@ _LAZY_EXPORTS: dict[str, str] = {
         "positronixlab.baselines.base",
     ),
     "CsordasGumbelDiscoverer": "positronixlab.baselines.csordas",
-    "ContinuousSparsificationDiscoverer": "positronixlab.baselines.lepori",
     "OddOneOutHead": "positronixlab.baselines.lepori",
     "DataProviderLoader": "positronixlab.baselines.loader",
     "ModelLoader": "positronixlab.baselines.loader",
@@ -84,7 +80,6 @@ __all__ = [
     "BaselineArtifactLoader",
     "CheckpointStore",
     "CompositionalDataProvider",
-    "ContinuousSparsificationDiscoverer",
     "CsordasGumbelDiscoverer",
     "DataProviderLoader",
     "MASKABLE_LAYER_TYPES",
