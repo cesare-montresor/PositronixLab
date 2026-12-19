@@ -12,6 +12,7 @@ from positronixlab.tasks import (
     build_partition,
     collect_layer_io,
     composition_masks,
+    hop_concentration,
     route_information,
 )
 from positronixlab.tasks.composition import onehot
@@ -58,15 +59,44 @@ def test_route_information_gains_are_exact():
             assert abs((v2 - v) - float(g[u, c])) < 1e-5
 
 
+def test_hop_concentration_gains_are_exact():
+    torch.manual_seed(0)
+    f = torch.rand(200, 10, 4) ** 3
+    lab = torch.tensor([0, 1, 2, 0, 1, 2, 0, 1, 2, 0])
+    v, g = hop_concentration([f[:100], f[100:]], onehot(lab), gains=True)
+    assert g is not None
+    for u in range(10):
+        for c in range(3):
+            new = lab.clone()
+            new[u] = c
+            if c == lab[u] or len(new.unique()) < 3:
+                continue
+            v2, _ = hop_concentration([f], onehot(new))
+            assert abs((v2 - v) - float(g[u, c])) < 1e-5
+
+
+def test_concentration_refinement_recovers_scrambled_paths():
+    from positronixlab.tasks.composition import refine_concentration
+
+    model, loaders, clusters = _two_paths()
+    io = collect_layer_io(model, loaders)
+    scrambled = [torch.tensor([0, 1, 0, 0, 1, 1, 0, 1]), torch.tensor([1, 0, 0, 0, 1, 1, 1, 0])]
+    labs, hist = refine_concentration(io, scrambled)
+    for lab in labs:  # each path's units back in one module, sizes kept
+        assert len(set(lab[:4].tolist())) == 1 and len(set(lab[4:].tolist())) == 1
+        assert sorted(torch.bincount(lab).tolist()) == [4, 4]
+    assert all(hist[f"layer{li}_end"] > hist[f"layer{li}_start"] for li in range(2))
+
+
 def test_partitions_keep_sizes_and_output_singletons():
     model, loaders, clusters = _two_paths()
     io = collect_layer_io(model, loaders)
-    for kind in ("atlas", "shuffled", "hier", "hier_atlas", "route_atlas", "route_hier", "comb", "comb_w", "flow"):
+    for kind in ("atlas", "shuffled", "hier", "hier_atlas", "route_atlas", "route_hier", "conc_atlas", "comb", "comb_w", "flow"):
         part = build_partition(io, clusters, kind, seed=0)
         assert [p.numel() for p in part] == [8, 8, 2]
         assert part[-1].tolist() == [0, 1]
     base = build_partition(io, clusters, "atlas")
-    for kind in ("shuffled", "route_atlas"):
+    for kind in ("shuffled", "route_atlas", "conc_atlas"):
         part = build_partition(io, clusters, kind)
         for p, q in zip(part[:-1], base[:-1], strict=True):
             assert sorted(torch.bincount(p).tolist()) == sorted(torch.bincount(q).tolist())

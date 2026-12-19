@@ -33,6 +33,7 @@ if TYPE_CHECKING:
         build_partition,
         collect_layer_io,
         composition_masks,
+        hop_concentration,
         route_information,
     )
     from positronixlab.tasks.discoverer import (
@@ -109,7 +110,7 @@ _LAZY_EXPORTS: dict[str, str] = {
     ),
     **dict.fromkeys(("ModularGate", "ramp"), "positronixlab.tasks.modular_training"),
     **dict.fromkeys(
-        ("LayerIO", "build_partition", "collect_layer_io", "composition_masks", "route_information"),
+        ("LayerIO", "build_partition", "collect_layer_io", "composition_masks", "hop_concentration", "route_information"),
         "positronixlab.tasks.composition",
     ),
     "unpack_batch": "positronixlab.utils.layers",
@@ -159,6 +160,7 @@ __all__ = [
     "evaluate_half_mask_control",
     "evaluate_stability",
     "exclusive_masks",
+    "hop_concentration",
     "majority_rate",
     "make_accuracy_fn",
     "pairwise_mask_stability_iou",

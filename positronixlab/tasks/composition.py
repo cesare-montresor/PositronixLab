@@ -28,7 +28,12 @@ Partitions (``build_partition``), all from activations or weights, never from th
 - ``route_atlas`` / ``route_hier``: the partition refined by swapping units between modules (sizes
   fixed) to maximise the Rényi-2 routing information ``I2(sample; hop) = H2(mean_b p_b) -
   mean_b H2(p_b)`` on the input side, ``p_b`` = sample b's flow over the hops: each sample through
-  few hops, different samples through different hops.
+  few hops, different samples through different hops;
+- ``conc_atlas``: the Atlas clusters refined by the same swaps to raise the hop-flow concentration
+  (per sample, ``sum F^2 / (sum F)^2`` over the hops) on both sides of every hidden layer: where a
+  module's input comes from and where its output goes. Best and most robust partition of the
+  partitions study (16 FC models, fine readout: Lepori score 0.84 mean / 0.72 worst vs Atlas 0.80 /
+  0.59).
 
 Calibration can start each label from the fractions found for the most similar label already
 calibrated (cosine of their lift profiles; ``warm_start``), about 3x fewer evaluations.
@@ -52,8 +57,8 @@ from positronixlab.tasks.edge_masks import (
 from positronixlab.tasks.masks import SubnetworkMask
 from positronixlab.utils.layers import unpack_batch
 
-PartitionKind = Literal["atlas", "shuffled", "hier", "hier_atlas", "route_atlas", "route_hier", "comb", "comb_w", "flow"]
-PARTITIONS: tuple[str, ...] = ("atlas", "shuffled", "hier", "hier_atlas", "route_atlas", "route_hier", "comb", "comb_w", "flow")
+PartitionKind = Literal["atlas", "shuffled", "hier", "hier_atlas", "route_atlas", "route_hier", "conc_atlas", "comb", "comb_w", "flow"]
+PARTITIONS: tuple[str, ...] = ("atlas", "shuffled", "hier", "hier_atlas", "route_atlas", "route_hier", "conc_atlas", "comb", "comb_w", "flow")
 CHUNK = 128
 
 
@@ -202,30 +207,58 @@ def _in_chunks(io: LayerIO, li: int, lower: torch.Tensor, idx: torch.Tensor) -> 
         yield torch.einsum("uj,bj,js->bus", io.W[li], x, S_in)
 
 
-def refine_routes(io: LayerIO, labels: Sequence[torch.Tensor], *, sweeps: int = 2, rounds: int = 30,
-                  frac: float = 0.05, n_samples: int = 2048, seed: int = 0) -> tuple[list[torch.Tensor], dict[str, float]]:
-    """Hidden layers 1.. (layer 0 reads the raw inputs: left as is) refined by size-preserving
-    swaps raising the routing information on their input side. Each round applies the best
-    disjoint swaps (gain u: a -> c plus v: c -> a), kept only if the exact objective rose (else
-    half as many). Returns the partition and the information per layer before / after."""
-    gen = torch.Generator().manual_seed(seed)
-    idx = torch.randperm(io.X[0].shape[0], generator=gen)[:n_samples].to(io.X[0].device)
-    labs = [lb.clone() for lb in labels]
+def hop_concentration(chunks: Iterable[torch.Tensor], S: torch.Tensor, *,
+                      gains: bool = False) -> tuple[float, torch.Tensor | None]:
+    """Hop-flow concentration of a layer's units grouped by ``S`` (units x modules): the mean over
+    samples of ``sum F_b^2 / (sum F_b)^2`` (inverse participation: high when few hops carry the
+    sample's flow), ``F_b[s, t] = sum_{u in t} f[b, u, s]``, from the per-sample flows ``f[b, u, s]``
+    (unit u, other-side module s) given in sample chunks; with ``gains``, the exact change for
+    moving unit u to module c (units x modules: sum F^2 changes by 2 f_u . (F_c - F_a) + 2 |f_u|^2,
+    the total stays)."""
+    n, total = 0, 0.0
+    g_sum: torch.Tensor | None = None
+    keep = 1.0 - S
+    for f in chunks:
+        F = torch.einsum("bus,ut->bst", f, S)
+        T2 = F.sum((1, 2)).clamp_min(1e-12).pow(2)
+        total += float((F.pow(2).sum((1, 2)) / T2).sum())
+        n += f.shape[0]
+        if gains:
+            cross = torch.einsum("bus,bst->but", f, F)
+            own = (cross * S[None]).sum(2, keepdim=True)
+            g = ((2.0 * (cross - own) + 2.0 * f.pow(2).sum(2, keepdim=True)) * keep[None] / T2[:, None, None]).sum(0)
+            g_sum = g if g_sum is None else g_sum + g
+    if n == 0:
+        raise ValueError("hop_concentration needs at least one chunk")
+    return total / n, (g_sum / n if g_sum is not None else None)
+
+
+def _out_chunks(io: LayerIO, li: int, upper: torch.Tensor, idx: torch.Tensor) -> Iterator[torch.Tensor]:
+    """f[b, u, t] = |y_bu| sum_{i in t} |W_next[i, u]|: where unit u's output goes, by module t above."""
+    WS = io.W[li + 1].T @ onehot(upper)
+    for a in range(0, idx.numel(), CHUNK):
+        yield io.Y[li][idx[a:a + CHUNK]].abs()[:, :, None] * WS[None]
+
+
+def _refine_by_swaps(labs: list[torch.Tensor], layers: Sequence[int],
+                     objective: Callable[[int, torch.Tensor, bool], tuple[float, torch.Tensor | None]], *,
+                     sweeps: int, rounds: int, frac: float) -> dict[str, float]:
+    """Size-preserving swaps on ``labs[li]`` for ``li`` in ``layers`` (left to right, ``sweeps``
+    times) raising ``objective(li, labels, gains)``. Each round applies the best disjoint swaps
+    (gain u: a -> c plus v: c -> a), kept only if the exact objective rose (else half as many).
+    ``labs`` is updated in place (so later layers see the refined ones); returns the objective per
+    layer before / after."""
     hist: dict[str, float] = {}
     for _ in range(sweeps):
-        for li in range(1, len(labs)):
+        for li in layers:
             lab = labs[li]
             if int(lab.max()) < 1:
                 continue
-
-            def value(lb: torch.Tensor, li: int = li) -> float:
-                return route_information(_in_chunks(io, li, labs[li - 1], idx), onehot(lb))[0]
-
-            cur = value(lab)
+            cur = objective(li, lab, False)[0]
             hist.setdefault(f"layer{li}_start", cur)
             n_swaps = max(1, int(frac * lab.numel()))
             for _ in range(rounds):
-                g = route_information(_in_chunks(io, li, labs[li - 1], idx), onehot(lab), gains=True)[1]
+                g = objective(li, lab, True)[1]
                 if g is None:
                     break
                 g, lc = g.cpu(), lab.cpu()
@@ -257,7 +290,7 @@ def refine_routes(io: LayerIO, labels: Sequence[torch.Tensor], *, sweeps: int = 
                     if k >= n_swaps:
                         break
                 new = new.to(lab.device)
-                val = value(new)
+                val = objective(li, new, False)[0]
                 if val > cur:
                     lab, cur = new, val
                     labs[li] = lab
@@ -266,6 +299,58 @@ def refine_routes(io: LayerIO, labels: Sequence[torch.Tensor], *, sweeps: int = 
                 else:
                     break
             hist[f"layer{li}_end"] = cur
+    return hist
+
+
+def _sample_idx(io: LayerIO, n_samples: int, seed: int) -> torch.Tensor:
+    gen = torch.Generator().manual_seed(seed)
+    return torch.randperm(io.X[0].shape[0], generator=gen)[:n_samples].to(io.X[0].device)
+
+
+def refine_routes(io: LayerIO, labels: Sequence[torch.Tensor], *, sweeps: int = 2, rounds: int = 30,
+                  frac: float = 0.05, n_samples: int = 2048, seed: int = 0) -> tuple[list[torch.Tensor], dict[str, float]]:
+    """Hidden layers 1.. (layer 0 reads the raw inputs: left as is) refined by size-preserving
+    swaps raising the routing information on their input side. Returns the partition and the
+    information per layer before / after."""
+    idx = _sample_idx(io, n_samples, seed)
+    labs = [lb.clone() for lb in labels]
+
+    def objective(li: int, lab: torch.Tensor, gains: bool) -> tuple[float, torch.Tensor | None]:
+        return route_information(_in_chunks(io, li, labs[li - 1], idx), onehot(lab), gains=gains)
+
+    hist = _refine_by_swaps(labs, range(1, len(labs)), objective, sweeps=sweeps, rounds=rounds, frac=frac)
+    return labs, hist
+
+
+def refine_concentration(io: LayerIO, labels: Sequence[torch.Tensor], *, side: str = "both",
+                         sweeps: int = 2, rounds: int = 30, frac: float = 0.05, n_samples: int = 2048,
+                         seed: int = 0) -> tuple[list[torch.Tensor], dict[str, float]]:
+    """Hidden layers refined by size-preserving swaps raising the hop-flow concentration on the
+    input side (where a module's input comes from, by module below; not on layer 0, whose inputs
+    are the raw data), the output side (where its output goes, by module above; the output layer
+    = one module per logit) or both (the sum). ``labels`` = the hidden layers only."""
+    if side not in ("in", "out", "both"):
+        raise ValueError(f"side must be 'in', 'out' or 'both', got {side!r}")
+    idx = _sample_idx(io, n_samples, seed)
+    labs = [lb.clone() for lb in labels]
+    out_mods = torch.arange(io.W[-1].shape[0], device=labs[0].device)
+
+    def objective(li: int, lab: torch.Tensor, gains: bool) -> tuple[float, torch.Tensor | None]:
+        S = onehot(lab)
+        value, grad = 0.0, None
+        parts: list[Iterator[torch.Tensor]] = []
+        if side in ("in", "both") and li > 0:
+            parts.append(_in_chunks(io, li, labs[li - 1], idx))
+        if side in ("out", "both"):
+            parts.append(_out_chunks(io, li, labs[li + 1] if li + 1 < len(labs) else out_mods, idx))
+        for chunks in parts:
+            v, g = hop_concentration(chunks, S, gains=gains)
+            value += v
+            if g is not None:
+                grad = g if grad is None else grad + g
+        return value, grad
+
+    hist = _refine_by_swaps(labs, range(len(labs)), objective, sweeps=sweeps, rounds=rounds, frac=frac)
     return labs, hist
 
 
@@ -342,8 +427,8 @@ def build_partition(io: LayerIO, clusters: Mapping[str, torch.Tensor], kind: str
         labs = [lb[torch.randperm(lb.numel(), generator=gen).to(dev)] for lb in atlas]
     elif kind in ("hier", "route_hier"):
         labs = hierarchy_partition(io, cocluster_rows(io.W[0], ks[0], seed), ks, seed)
-    elif kind in ("hier_atlas", "route_atlas"):
-        labs = atlas if kind == "route_atlas" else hierarchy_partition(io, atlas[0], ks, seed)
+    elif kind in ("hier_atlas", "route_atlas", "conc_atlas"):
+        labs = atlas if kind != "hier_atlas" else hierarchy_partition(io, atlas[0], ks, seed)
     elif kind == "comb":
         labs = combination_partition(io, atlas[0], ks, seed)
     elif kind == "comb_w":
@@ -355,6 +440,8 @@ def build_partition(io: LayerIO, clusters: Mapping[str, torch.Tensor], kind: str
         raise ValueError(f"unknown partition {kind!r}")
     if kind.startswith("route_"):
         labs = refine_routes(io, labs, seed=seed, **dict(refine or {}))[0]
+    elif kind == "conc_atlas":
+        labs = refine_concentration(io, labs, seed=seed, **dict(refine or {}))[0]
     return list(labs) + out
 
 
