@@ -20,11 +20,13 @@ def test_mean_std_ci95():
     assert m is not None and math.isclose(m, 2.5)
     assert s > 0.0 and ci > 0.0
 
-    # Normal approximation branch (n > 10)
-    vals = [float(i) for i in range(12)]
+    # Student-t critical value for every n (n = 11 -> df = 10 -> 2.228, not the normal 1.96)
+    vals = [float(i) for i in range(11)]
     m_large, s_large, ci_large = mean_std_ci95(vals)
-    assert m_large is not None and math.isclose(m_large, 5.5)
-    assert math.isclose(ci_large, 1.96 * (s_large / math.sqrt(12)), rel_tol=1e-9)
+    assert m_large is not None and math.isclose(m_large, 5.0)
+    assert math.isclose(ci_large, 2.2281388519649385 * (s_large / math.sqrt(11)), rel_tol=1e-9)
+    _, s4, ci4 = mean_std_ci95([1.0, 2.0, 3.0, 4.0])
+    assert math.isclose(ci4, 3.182446305284263 * s4 / 2.0, rel_tol=1e-9)
 
 
 def test_paired_ttest_p():
