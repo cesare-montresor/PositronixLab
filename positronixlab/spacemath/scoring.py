@@ -320,6 +320,44 @@ def score_sign_preserving_unit_running(
     return _sign_preserving(values, pos.unsqueeze(0), neg.unsqueeze(0), eps).clamp(-1.0, 1.0)
 
 
+def score_minmax_top_k(
+    values: Tensor,
+    active_q: float = 0.8,
+    eps: float = 1e-8,
+    relu_zero_guard: bool = False,
+    top_k_factor: float | None = None,
+    top_k_min: str | float = "log2",
+    top_k_max: float = 0.5,
+    state: dict[str, Tensor] | None = None,
+    scale_decay: float = 0.99,
+    **kwargs,
+) -> Tensor:
+    """Each unit rescaled to its own range, then the per-sample top-k (``score_top_k``).
+
+    A unit's value becomes ``(x - lo) / (hi - lo)`` with ``lo`` / ``hi`` its running minimum and
+    maximum (EMA of the per-batch extremes in ``state``, ``scale_decay`` per 256 samples; per batch
+    without state), clipped to [0, 1]: a rare, strong unit counts as much as a weak one when it is
+    near its own peak, and a sample's winners are the units closest to their own peaks. On ReLU
+    output a silent unit stays 0 (its minimum is 0).
+    """
+    lo_b = values.detach().amin(dim=0)
+    hi_b = values.detach().amax(dim=0)
+    if state is None:
+        lo, hi = lo_b, hi_b
+    else:
+        with torch.no_grad():
+            if "lo" not in state:
+                state["lo"], state["hi"] = lo_b.clone(), hi_b.clone()
+            else:
+                d = batch_decay(scale_decay, values.shape[0])
+                state["lo"].mul_(d).add_(lo_b, alpha=1.0 - d)
+                state["hi"].mul_(d).add_(hi_b, alpha=1.0 - d)
+        lo, hi = state["lo"], state["hi"]
+    rescaled = ((values - lo.unsqueeze(0)) / (hi - lo).clamp_min(eps).unsqueeze(0)).clamp(0.0, 1.0)
+    return score_top_k(rescaled, active_q=active_q, eps=eps, relu_zero_guard=relu_zero_guard,
+                       top_k_factor=top_k_factor, top_k_min=top_k_min, top_k_max=top_k_max)
+
+
 def signed_power_transform(values: Tensor) -> Tensor:
     """x -> x |x|: monotone, so the order of units (top-k, sign) is kept while large responses
     are stretched relative to small ones."""
@@ -349,6 +387,7 @@ SCORERS: dict[str, Callable[..., Tensor]] = {
     "sign_preserving_unit_running": score_sign_preserving_unit_running,
     "batch_top_k": score_batch_top_k,
     "unit_top_k": score_unit_top_k,
+    "minmax_top_k": score_minmax_top_k,
     "participation_k": score_participation_k,
     # ReLU-output names of the same scorers (they score silent units -1 on non-negative input)
     "firing_row": score_sign_preserving_row,
@@ -422,7 +461,7 @@ def activations_to_scores(
 
     ``signed_power``: score ``x |x|`` instead of ``x`` (after the activation and reducer).
     ``scorer_state`` / ``scale_decay``: running state of stateful scorers
-    (``sign_preserving_unit_running``), owned by the caller, one dict per layer.
+    (``sign_preserving_unit_running``, ``minmax_top_k``), owned by the caller, one dict per layer.
 
     ``pre_reduced=True``: ``activations`` are already the (bs, U) unit values of a readout
     (``modularobserver.make_readout_transform``: norm, activation and spatial reducer applied
