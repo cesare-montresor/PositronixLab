@@ -368,6 +368,10 @@ def wrap_with_neurosurgeon(
         l0_lambda=l0_lambda,
     )
     circuit_model = CircuitModel(cfg, shimmed)
+    # NeuroSurgeon creates its mask parameters on the CPU: keep them on the model's device.
+    device = next((t.device for t in (*base.parameters(), *base.buffers())), None)
+    if device is not None:
+        circuit_model.to(device)
 
     # Harden base freezing: freeze ALL non-mask parameters (fixes NeuroSurgeon caveat #4)
     if freeze_base:

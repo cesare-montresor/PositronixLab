@@ -120,3 +120,19 @@ def test_unit_mask_random_controls_silence_whole_units(mode: str) -> None:
     if mode == "complement_sampled":
         assert not bool(silent[:3].any())
     assert not bool((model.fc1(x) == 0).all(dim=0).any())  # hooks removed on exit
+
+
+@needs_ns
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
+@pytest.mark.parametrize("mask_unit", ["weight", "neuron"])
+def test_masks_follow_the_model_device(mask_unit: str) -> None:
+    """NeuroSurgeon creates mask parameters on the CPU; the wrapper moves them to the model's device."""
+    from positronixlab.baselines.neurosurgeon.discoverer import NeuroSurgeonDiscoverer
+
+    torch.manual_seed(0)
+    model = nn.Sequential(nn.Linear(8, 16), nn.ReLU(), nn.Linear(16, 4)).cuda()
+    wrapped = wrap_with_neurosurgeon(model, mask_unit=mask_unit)
+    assert all(p.device.type == "cuda" for p in wrapped.parameters())
+    x, y = torch.randn(64, 8, device="cuda"), torch.randint(0, 4, (64,), device="cuda")
+    mask = NeuroSurgeonDiscoverer(mask_unit=mask_unit, epochs=1).discover(model, [(x, y)])
+    assert mask.masks
