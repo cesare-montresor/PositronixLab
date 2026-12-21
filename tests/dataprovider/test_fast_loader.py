@@ -135,3 +135,17 @@ def test_make_fast_loader_keeps_every_sample_of_a_drop_last_reader() -> None:
     assert n_seen(shuffle=False, preload_to_device=True, max_preload_mb=0.0) == 21
     # Training readers that are not preloaded keep their own drop_last.
     assert make_fast_loader(reader, device="cpu", batch_size=8, shuffle=True, preload_to_device=False) is reader
+
+
+def test_subtask_tag_kept_when_not_preloaded() -> None:
+    import torch
+    from torch.utils.data import DataLoader, TensorDataset
+
+    from positronixlab.dataprovider.fast_loader import make_fast_loader
+
+    ds = TensorDataset(torch.arange(10.0).unsqueeze(1), torch.arange(10))
+    for preload in (True, False):
+        ld = make_fast_loader(DataLoader(ds, batch_size=4), device="cpu", batch_size=4, shuffle=False,
+                              preload_to_device=preload, subtask="tuple_0")
+        assert ld.subtask == "tuple_0"
+        assert sum(int(b[0].shape[0]) for b in ld) == 10

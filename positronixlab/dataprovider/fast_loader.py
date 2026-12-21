@@ -174,6 +174,24 @@ def _every_sample(dataloader: Any, batch_size: int) -> Any:
     return DataLoader(dataset, batch_size=max(1, int(batch_size)), shuffle=False, drop_last=False)
 
 
+class SubtaskLoader:
+    """A loader that is not preloaded, tagged with its ``subtask`` like ``FastTensorLoader``:
+    subtask-aware metrics (``make_accuracy_fn`` on tuple tasks) read the tag from the loader."""
+
+    def __init__(self, loader: Any, subtask: str) -> None:
+        self.loader = loader
+        self.subtask = subtask
+
+    def __iter__(self) -> Any:
+        return iter(self.loader)
+
+    def __len__(self) -> int:
+        return len(self.loader)
+
+    def __getattr__(self, name: str) -> Any:  # dataset, batch_size, ... of the wrapped loader
+        return getattr(self.__dict__["loader"], name)
+
+
 def make_fast_loader(
     dataloader: Any,
     *,
@@ -193,6 +211,8 @@ def make_fast_loader(
     (training) loader that is not preloaded is returned unchanged, ``drop_last`` included.
     """
     fallback = dataloader if shuffle else _every_sample(dataloader, batch_size)
+    if subtask is not None:  # keep the tag on every path, not only the preloaded one
+        fallback = SubtaskLoader(fallback, subtask)
     if not preload_to_device:
         return fallback
 
