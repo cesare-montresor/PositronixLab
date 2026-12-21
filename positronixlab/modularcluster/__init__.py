@@ -1,3 +1,4 @@
+from positronixlab.modularcluster.cocluster import CoClusterer, CoClusterResult
 from positronixlab.modularcluster.labels import (
     NOISE_LABEL,
     cluster_ids,
@@ -24,6 +25,8 @@ from positronixlab.modularcluster.streaming_cluster_tracker import (
 )
 
 __all__ = [
+    "CoClusterer",
+    "CoClusterResult",
     "SPLIT_CRITERIA",
     "BisectNode",
     "ModularClusterBisecting",
