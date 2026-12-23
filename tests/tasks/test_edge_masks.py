@@ -111,3 +111,37 @@ def test_calibrate_warm_start_matches_cold_with_fewer_evals():
             assert eval_fn(model, None) >= 0.6
     _, _, bad = calibrate_edge_mask(model, rank, [None], eval_fn, 1.01, name="never", start=frac)
     assert not bad
+
+
+def test_grow_mask_to_retention_adds_back_only_where_needed():
+    from positronixlab.tasks import MaskApplier, grow_mask_to_retention
+
+    torch.manual_seed(0)
+    model = nn.Sequential(nn.Linear(32, 64), nn.ReLU(), nn.Linear(64, 8))
+    with torch.no_grad():
+        for m in model:
+            if isinstance(m, nn.Linear):
+                m.weight.copy_(torch.rand_like(m.weight) + 0.1)
+    total = float(model[0].weight.sum())
+
+    def eval_fn(mdl: nn.Module, _loader: object) -> float:  # "accuracy" = layer 0's weight mass kept
+        return float(mdl[0].weight.sum()) / total
+
+    half = {"0": torch.zeros(64, 32, dtype=torch.bool), "2": torch.zeros(8, 64, dtype=torch.bool)}
+    half["0"][:, :16] = True
+    half["2"][:, :32] = True
+    scores = {k: torch.rand(v.shape) for k, v in half.items()}
+    m = SubnetworkMask(name="half", granularity="weight", masks=half, scores=scores)
+    grow = {"0": model[0].weight.detach().clone(), "2": model[2].weight.detach().clone()}
+    g = grow_mask_to_retention(model, m, grow, [None], eval_fn, 0.8)
+    assert g.metadata["retention_grow_reached"]
+    assert g.metadata["retention_grow_fractions"]["2"] == 0.0  # layer 2 never mattered
+    assert torch.equal(g.masks["2"], half["2"])
+    assert bool((g.masks["0"] & half["0"]).eq(half["0"]).all())  # the original weights stay
+    assert 0.0 < g.metadata["retention_grow_fractions"]["0"] < 1.0
+    with MaskApplier(model, g, mode="retain"):
+        assert eval_fn(model, None) >= 0.8
+    added = g.masks["0"] & ~half["0"]
+    assert float(g.scores["0"][half["0"]].min()) > float(g.scores["0"][added].max())  # pruned first
+    same = grow_mask_to_retention(model, g, grow, [None], eval_fn, 0.8)
+    assert same.metadata["retention_grown"] == 0.0

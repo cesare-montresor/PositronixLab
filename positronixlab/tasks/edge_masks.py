@@ -481,6 +481,95 @@ def prune_mask_to_retention(
     )
 
 
+def grow_mask_to_retention(
+    model: nn.Module,
+    mask: SubnetworkMask,
+    grow_scores: Mapping[str, torch.Tensor],
+    loader: Iterable[Any],
+    eval_fn: EvalFn,
+    target_retention_ratio: float,
+    *,
+    fractions: Sequence[float] = FRACTIONS,
+    passes: int = 2,
+    name: str | None = None,
+) -> SubnetworkMask:
+    """The counterpart of :func:`prune_mask_to_retention` for a mask that misses the target:
+    each layer gets back the top fraction of its excluded weights by ``grow_scores`` (e.g.
+    |w_ij| E|a_i|), as few as keep retained accuracy >= ratio x the model's accuracy.
+
+    One shared fraction first (binary search on ``fractions``, retention taken as monotone), then
+    ``passes`` rounds lowering each layer's fraction alone (down to 0), largest layer first: the
+    weights go back only where they are needed. A mask that already reaches the target is returned
+    as is (metadata ``retention_grown`` 0.0).
+
+    Scores of the result rank every original weight above every added one (each group keeps its
+    own order), so a later :func:`prune_mask_to_retention` drops the added weights first.
+    Metadata: ``retention_grown`` (share of the excluded weights added back; 1.0 when even every
+    weight misses), ``retention_grow_fractions`` (per layer), ``retention_grow_reached``."""
+    target = float(target_retention_ratio) * float(eval_fn(model, loader))
+    wm = mask.to_weight_mask(model)
+    dev = next(model.parameters()).device
+    base = {lid: m.to(dev).bool() for lid, m in wm.masks.items()}
+    grow = {lid: grow_scores[lid].detach().float().to(dev) for lid in base
+            if lid in grow_scores and grow_scores[lid].shape == base[lid].shape and bool((~base[lid]).any())}
+
+    def build(fr: Mapping[str, float]) -> dict[str, torch.Tensor]:
+        return {lid: (m | _top(grow[lid], fr[lid], ~m)) if lid in grow and fr.get(lid, 0.0) > 0 else m
+                for lid, m in base.items()}
+
+    def ok(fr: Mapping[str, float]) -> bool:
+        with MaskApplier(model, SubnetworkMask(name=name or wm.name, granularity="weight", masks=build(fr)),
+                         mode="retain"):
+            return float(eval_fn(model, loader)) >= target
+
+    meta = {**wm.metadata, "calibrated_target_retention_ratio": float(target_retention_ratio)}
+    if not grow or ok(dict.fromkeys(grow, 0.0)):
+        return SubnetworkMask(name=name or wm.name, granularity="weight", masks=dict(wm.masks),
+                              scores=dict(wm.scores) if wm.scores else None,
+                              metadata={**meta, "retention_grown": 0.0, "retention_grow_fractions": {},
+                                        "retention_grow_reached": True})
+    grid = sorted({float(f) for f in fractions if f > 0} | {1.0})
+    reached = ok(dict.fromkeys(grow, 1.0))
+    frac = dict.fromkeys(grow, 1.0)
+    if reached:
+        lo, hi = 0, len(grid) - 1
+        while lo < hi:
+            mid = (lo + hi) // 2
+            if ok(dict.fromkeys(grow, grid[mid])):
+                hi = mid
+            else:
+                lo = mid + 1
+        frac = dict.fromkeys(grow, grid[hi])
+        for _ in range(max(0, int(passes))):
+            for lid in sorted(grow, key=lambda k: -int((~base[k]).sum())):
+                sub = [0.0] + [f for f in grid if f <= frac[lid]]
+                lo, hi = 0, len(sub) - 1  # sub[hi] = the current fraction, which passes
+                while lo < hi:
+                    mid = (lo + hi) // 2
+                    if ok({**frac, lid: sub[mid]}):
+                        hi = mid
+                    else:
+                        lo = mid + 1
+                frac[lid] = sub[hi]
+    masks = build(frac)
+    excl = sum(int((~base[lid]).sum()) for lid in grow)
+    added = sum(int((masks[lid] & ~base[lid]).sum()) for lid in grow)
+    scores = {}
+    for lid, m in masks.items():
+        g = grow.get(lid, torch.zeros_like(m, dtype=torch.float32))
+        s0 = wm.scores.get(lid) if wm.scores else None
+        s0 = s0.detach().float().to(dev) if s0 is not None and s0.shape == m.shape else torch.ones_like(g)
+        off = float(g.max()) + 1.0 - float(s0[base[lid]].min()) if bool(base[lid].any()) else 0.0
+        scores[lid] = torch.where(base[lid], s0 + off, g).cpu()
+    return SubnetworkMask(
+        name=name or wm.name, granularity="weight", masks={k: v.cpu() for k, v in masks.items()},
+        scores=scores,
+        metadata={**meta, "retention_grown": added / excl if excl else 0.0,
+                  "retention_grow_fractions": {k: float(v) for k, v in frac.items()},
+                  "retention_grow_reached": bool(reached)},
+    )
+
+
 def removal_report(mask: SubnetworkMask, model: nn.Module) -> dict[str, Any]:
     """What a mask removes, per masked layer and overall: weights, output units with no kept
     weight (unit removed), input columns with no kept weight. Unit masks are broadcast first."""
@@ -522,6 +611,7 @@ __all__ = [
     "edge_readout",
     "edge_scores",
     "linear_layers",
+    "grow_mask_to_retention",
     "prune_mask_to_retention",
     "removal_report",
     "subnet_candidates",

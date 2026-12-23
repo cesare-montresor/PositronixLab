@@ -45,6 +45,7 @@ if TYPE_CHECKING:
         EdgeActivity,
         collect_edge_activity,
         edge_readout,
+        grow_mask_to_retention,
         prune_mask_to_retention,
         removal_report,
     )
@@ -105,7 +106,7 @@ _LAZY_EXPORTS: dict[str, str] = {
         "positronixlab.tasks.masks",
     ),
     **dict.fromkeys(
-        ("EdgeActivity", "collect_edge_activity", "edge_readout", "prune_mask_to_retention", "removal_report"),
+        ("EdgeActivity", "collect_edge_activity", "edge_readout", "grow_mask_to_retention", "prune_mask_to_retention", "removal_report"),
         "positronixlab.tasks.edge_masks",
     ),
     **dict.fromkeys(("ModularGate", "ramp"), "positronixlab.tasks.modular_training"),
@@ -165,6 +166,7 @@ __all__ = [
     "make_accuracy_fn",
     "pairwise_mask_stability_iou",
     "protocol_metrics",
+    "grow_mask_to_retention",
     "prune_mask_to_retention",
     "ramp",
     "removal_report",
